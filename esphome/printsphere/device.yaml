@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.13.7
+# PrintSphere C3 HA 4.13.8
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
@@ -538,7 +538,7 @@ esphome:
                 text(120,128,clean(id(media_reason).c_str(),26).c_str(),muted);
               }
             }
-            printsphere::media_hud(it);
+            if(!camera_view)printsphere::media_hud(it);
             if(it.intersects(0,0,240,49)){
               fitted(120,22,id(f_small),printsphere::ui.view.printer_name.c_str(),white,bg,78,18);
               fitted(70,31,id(f_small),"<",white,bg,16,18);

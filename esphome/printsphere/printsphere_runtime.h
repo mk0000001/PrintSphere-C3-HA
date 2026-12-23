@@ -696,12 +696,12 @@ class Runtime {
     }
     if(full_){
       fast_loop_.start();
-      const unsigned bands=camera_patch_?5U:home_text_patch_?(home_bottom_only_?1U:3U):(240U+frame_rows_-1U)/frame_rows_;
+      const unsigned bands=camera_patch_?6U:home_text_patch_?(home_bottom_only_?1U:3U):(240U+frame_rows_-1U)/frame_rows_;
       const unsigned max_burst=touch?1U:2U;
       unsigned sent=0;
       do {
         if(camera_patch_){
-          static constexpr Rect hud[]={{55,12,130,18},{55,30,130,17},{76,184,88,20},{66,204,108,16},{82,220,76,16}};
+          static constexpr Rect hud[]={{61,12,118,17},{62,29,116,10},{73,39,94,9},{76,184,88,20},{66,204,108,16},{82,220,76,16}};
           transmit_(display,hud[band_index_]);
         }else if(home_text_patch_){
           static constexpr Rect wells[]={{70,62,100,64},{70,126,100,50},{65,176,110,56}};

@@ -23,9 +23,11 @@ int main(){
       assert(dst.data[y*240+x]==dst.data[(239-y)*240+x]);
       assert(dst.data[y*240+x]==dst.data[y*240+239-x]);
     }
-    assert(dst.data[55*240+120]==0x4200);
+    assert(dst.data[55*240+120]==0);
+    for(int y:{31,208})for(int x:{48,191})assert(dst.data[y*240+x]==0xffff);
+    for(int y:{34,205})for(int x:{68,171})assert(dst.data[y*240+x]==0);
     assert(dst.data[55*240+200]!=0x4200);
-    assert(dst.data[188*240+160]==0x4200);
+    assert(dst.data[188*240+160]==0);
   }
   for(int mode=0;mode<3;++mode){
     bool cam=mode==2;
@@ -68,7 +70,7 @@ int main(){
           while(x<240){int run=*p++;std::fill_n(s.data565()+(y-top)*240+x,run>>8,bg.palette[run&255]);x+=run>>8;}
         }
         assert(draw_media(s,rgb.data(),w,h,120,cam?120:mode?113:126,cam?234:mode?156:76,cam?234:mode?150:64,cam));
-        if(mode)media_hud(s);
+        if(mode&&!cam)media_hud(s);
         result.insert(result.end(),s.data.begin(),s.data.end());
       }
       if(rows==240)baseline=result;else assert(result==baseline);
