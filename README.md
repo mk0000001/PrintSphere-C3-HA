@@ -22,6 +22,21 @@ A community ESPHome port of [PrintSphere](https://github.com/cptkirki/PrintSpher
 5. 위 **HA 통합 추가** 버튼 또는 설정 → 기기 및 서비스 → 통합 추가 → PrintSphere Bridge에서 C3를 선택합니다. C3에서 접속 가능한 HA 기준 URL을 입력합니다. 예시 주소 `https://homeassistant.invalid`는 동작하지 않습니다. 신뢰할 수 있는 HTTPS 주소를 권장합니다. 경로와 토큰은 입력하지 않습니다.
 6. Bridge 구성에서 슬롯과 프린터를 선택합니다. 1~3번의 H2C·A1 이름과 센서 ID는 예시이므로 실기 설정으로 바꾸세요. 기기가 재연결되면 Printer Configuration과 HA Image Link를 확인합니다. HA 사이드바의 PrintSphere에서 프린터를 확인할 수 있습니다.
 
+## HACS와 ESPHome 업데이트
+
+이미 Bridge가 있으면 기존 통합을 유지하고 HACS에서 이 저장소를 설치한 뒤 HA Core를 재시작합니다. 통합을 다시 추가하면 안 됩니다.
+
+로컬 ESPHome Device Builder에서 기본 프로젝트 구조를 쓰는 경우 다음 절차로 한 번만 연결합니다.
+
+1. `/config/esphome` 프로젝트를 백업하고 빈 파일 `/config/esphome/printsphere/.github-sync`를 만듭니다.
+2. Core를 재시작하고 `printsphere/github.yaml`이 생성되었는지 확인합니다. 기존 `device.yaml`에서 기본 센서 ID 세 개와 HA 주소를 가져옵니다. 별도 수정한 코드는 자동 병합되지 않습니다.
+3. `printsphere-c3.yaml`에서 `!include printsphere/device.yaml`을 `!include printsphere/github.yaml`로 변경합니다. Wi-Fi와 API·OTA 키 파일은 그대로 둡니다.
+4. 이후 **HACS 업데이트 → Core 재시작 → ESPHome Device Builder → PrintSphere C3 → Install → On the network** 순서로 설치합니다. HACS만 업데이트하면 기기는 기존 펌웨어로 계속 작동합니다. 생성 파일 첫머리에서 릴리스 버전을 확인하세요.
+
+복구하려면 include를 원래대로 돌리고 동기화 표시 파일을 제거한 뒤 필요하면 기존 프로젝트를 다시 설치합니다. 생성된 `ps_*` 폴더는 로컬 설정을 포함할 수 있으므로 공개하지 마세요.
+
+Maintainers should stage the public ESPHome sources, run `python tools/bundle.py`, then `git add -f custom_components/printsphere_bridge/firmware.zip` before tagging a release.
+
 ## 프린터별 설정
 
 | 방식 | 준비 사항 |

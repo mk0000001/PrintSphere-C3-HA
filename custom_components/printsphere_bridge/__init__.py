@@ -5,6 +5,7 @@ from pathlib import Path
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.components import panel_custom
 from . import media
+from .builder import sync_builder
 
 PLATFORMS = [Platform.IMAGE, Platform.CAMERA]
 
@@ -25,6 +26,7 @@ async def async_unload_entry(hass, entry):
 
 
 async def async_setup(hass, config):
+    await hass.async_add_executor_job(sync_builder, hass.config.path("esphome"))
     path = "/printsphere_bridge/panel.js"
     await hass.http.async_register_static_paths(
         [StaticPathConfig(path, str(Path(__file__).with_name("panel.js")), False)]
