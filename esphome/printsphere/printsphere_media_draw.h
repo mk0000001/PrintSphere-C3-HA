@@ -40,12 +40,32 @@ void media_hud(Canvas &c) {
   }
 }
 
+// One symmetric camera aperture. Outer columns open out to the circular rim.
+constexpr int camera_inset(int ax,int ay) {
+  const int wing=ax>78?ax-78:0;
+  return 250-2*ay+wing*wing/34;
+}
+
+// First visible pixel row, calculated from the same mask as the renderer.
+// Only the outermost pixel in each row can extend the required height.
+constexpr int camera_span() {
+  int ax=1;
+  for(int ay=233;ay>0;ay-=2){
+    while((ax+2)*(ax+2)+ay*ay<=234*234)ax+=2;
+    if(camera_inset(ax,ay)>0)return ay+1;
+  }
+  return 234;
+}
+constexpr int CAMERA_HEIGHT=camera_span();
+static_assert(CAMERA_HEIGHT==186,"Keep both camera status islands fixed");
+
 template<class Canvas>
 bool draw_media(Canvas &c,const uint8_t *src,int w,int h,
                 int cx,int cy,int box_w,int box_h,bool round) {
   if(!src||w<1||h<1||box_w<1||box_h<1)return false;
   const bool wide=round&&w>h;
-  const int scale=wide?((box_w<<16)/w):round?std::max((box_w<<16)/w,(box_h<<16)/h)
+  const int scale=wide?std::max(((box_w<<16)+w-1)/w,
+      (((box_h==234?CAMERA_HEIGHT:box_h)<<16)+h-1)/h):round?std::max((box_w<<16)/w,(box_h<<16)/h)
                        :std::min((box_w<<16)/w,(box_h<<16)/h);
   const int dw=round?box_w:std::max(1,(w*scale+32768)>>16);
   const int dh=round?box_h:std::max(1,(h*scale+32768)>>16);
@@ -66,33 +86,22 @@ bool draw_media(Canvas &c,const uint8_t *src,int w,int h,
       // One mirrored contour for both edges, measured at pixel centres.
       // Keep the text patch rectangles in solid navy, even on bright frames.
       unsigned alpha=32;
-      int row0=j,row1=k,blend=(v>>11)&31;
-      if(round && std::abs(dy)>90){
-        // Let the image reach the bezel outside the two status islands.
-        // Signed quarter-pixel distance, mirrored about both display axes.
-        const int ax=std::abs(dx),ay=std::abs(dy);
-        const int wing=std::max(0,ax-74);
-        const int inset=250-2*ay+wing*wing/25;
+      if(round && std::abs(dy)>114){
+        const int inset=camera_inset(std::abs(dx),std::abs(dy));
         if(inset<=0)continue;
+        // Use the existing track colour to keep the boundary visible even
+        // when dark scene content would merge with the navy background.
+        if(inset<=4+std::max(0,std::abs(dx)-78)/12){*out=0x6719;continue;}
         if(inset<18){
           const unsigned fade=(inset*32+9)/18;
           alpha=(fade*fade*(96-2*fade)+512)>>10;
-        }
-        if(wide && ax>88){
-          // Feather the extra peripheral rows in from the top/bottom of the
-          // same frame. Leave the centre and horizontal field of view intact.
-          const int taper=std::min(64,ax-88);
-          const int shift=(ay-90)*taper;
-          const int vv=std::clamp(((h-1)<<15)+dy*step/2+
-              (dy<0?1:-1)*shift*(step/256),0,(h-1)<<16);
-          row0=(vv>>16)*w;row1=std::min(row0+w,(h-1)*w);blend=(vv>>11)&31;
         }
       }
       const int u=std::clamp(((w-1)<<15)+dx*step/2,0,(w-1)<<16);
       const int a=u>>16,b=std::min(a+1,w-1);
       const unsigned t=(u>>11)&31;
-      uint16_t p=media_mix(media_mix(sample(row0+a),sample(row0+b),t),
-                           media_mix(sample(row1+a),sample(row1+b),t),blend);
+      uint16_t p=media_mix(media_mix(sample(j+a),sample(j+b),t),
+                           media_mix(sample(k+a),sample(k+b),t),(v>>11)&31);
       if(alpha<32)p=media_mix(0x0042,p,alpha);
       *out=uint16_t((p>>8)|(p<<8));
     }

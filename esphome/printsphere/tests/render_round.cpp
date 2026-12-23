@@ -28,6 +28,34 @@ int main(){
     for(int y:{34,205})for(int x:{68,171})assert(dst.data[y*240+x]==0);
     assert(dst.data[55*240+200]!=0x4200);
     assert(dst.data[188*240+160]==0);
+    for(int width:{152,144,128,112,96}){
+      const int height=width*96/152;
+      std::vector<uint8_t> pixels(width*height*2,127);
+      Strip other(0,0,240,240);
+      assert(draw_media(other,pixels.data(),width,height,120,120,234,234,true));
+      for(int i=0;i<240*240;++i) {
+        assert((dst.data[i]==0)==(other.data[i]==0));
+        assert((dst.data[i]==0x6719)==(other.data[i]==0x6719));
+      }
+    }
+  }
+  {
+    // The same Q16 factor must position vertical and horizontal test lines.
+    std::vector<uint8_t> grid(152*96*2,0);
+    for(int y=0;y<96;++y)for(int x=0;x<152;++x)
+      if(x==95||x==96||y==67||y==68)grid[2*(y*152+x)]=grid[2*(y*152+x)+1]=255;
+    Strip dst(0,0,240,240);
+    assert(draw_media(dst,grid.data(),152,96,120,120,234,234,true));
+    for(int k=0;k<50;k++){
+      const auto pixel=dst.data[120*240+120+k];
+      assert(pixel==dst.data[(120+k)*240+120]);
+      assert(pixel==dst.data[95*240+120+k]);
+      assert(pixel==dst.data[(120+k)*240+195]);
+    }
+    int span=0;
+    for(int x=1;x<234;x+=2)for(int y=1;y<234;y+=2)
+      if(x*x+y*y<=234*234 && camera_inset(x,y)>0)span=std::max(span,y+1);
+    assert(CAMERA_HEIGHT==span);
   }
   for(int mode=0;mode<3;++mode){
     bool cam=mode==2;
