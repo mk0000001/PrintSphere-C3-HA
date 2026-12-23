@@ -266,7 +266,7 @@ class NativeImageView(HomeAssistantView):
                 if last:
                     break
                 previous = str(int.from_bytes(frame[12:16], "little"))
-                await asyncio.sleep(max(0, sent + 0.077 - loop.time()))
+                await asyncio.sleep(max(0, sent + 0.064 - loop.time()))
                 if request.transport is None or request.transport.is_closing() or not entity.available:
                     break
                 frame = await entity.async_wide_frame(previous)

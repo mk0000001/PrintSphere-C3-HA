@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.15.0
+# PrintSphere C3 HA 4.15.1
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3

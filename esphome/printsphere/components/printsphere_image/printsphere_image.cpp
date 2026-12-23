@@ -622,7 +622,10 @@ void StagedImage::native_worker_(void *argument) {
 #if defined(USE_ESP32) && defined(CONFIG_IDF_TARGET_ESP32C3)
     // Do not negotiate compression unless a complete output buffer and the
     // ROM decoder workspace both fit. No compressed-frame allocation.
-    std::unique_ptr<tinfl_decompressor> inflater;
+    // ESP-IDF without exceptions can abort even on nothrow new[].
+    // Both optional allocations must return nullptr on fragmented heaps.
+    const auto release_scratch=[](void *p){heap_caps_free(p);};
+    std::unique_ptr<tinfl_decompressor,decltype(release_scratch)> inflater(nullptr,release_scratch);
     // Recheck after the worker stack and client exist. At this point a
     // warm socket needs no handshake buffer and the output fits even on
     // heaps where there is no second 20 KiB contiguous allocation.
@@ -635,7 +638,7 @@ void StagedImage::native_worker_(void *argument) {
       }
       if(job.pixels && job.allocated==frame_size &&
          heap_caps_get_free_size(MALLOC_CAP_8BIT)>guard+sizeof(tinfl_decompressor))
-        inflater.reset(new(std::nothrow) tinfl_decompressor);
+        inflater.reset(static_cast<tinfl_decompressor *>(heap_caps_malloc(sizeof(tinfl_decompressor),MALLOC_CAP_8BIT)));
     }
     if(live)esp_http_client_set_header(client,"X-PrintSphere-Stream",inflater?"pss1":"off");
     job.path=(reused?10:0)+(inflater?3:job.pixels?2:1);
@@ -693,11 +696,12 @@ void StagedImage::native_worker_(void *argument) {
       if(!inflater || !live || length!=0 || !job.pixels || job.allocated!=frame_size)
         return "Stream negotiation failed";
       // Small compressed prefix only. TCP flow control holds the remainder.
-      std::unique_ptr<uint8_t[]> prefix;
+      std::unique_ptr<uint8_t,decltype(release_scratch)> prefix(nullptr,release_scratch);
       size_t capacity=0;
       for(size_t n:{8192U,4096U,2048U}){
-        if(heap_caps_get_free_size(MALLOC_CAP_8BIT)<guard+n)continue;
-        prefix.reset(new(std::nothrow) uint8_t[n]);
+        if(heap_caps_get_free_size(MALLOC_CAP_8BIT)<guard+n+2048 ||
+           heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)<n)continue;
+        prefix.reset(static_cast<uint8_t *>(heap_caps_malloc(n,MALLOC_CAP_8BIT)));
         if(prefix){capacity=n;break;}
       }
       uint8_t block[1024];
@@ -713,7 +717,7 @@ void StagedImage::native_worker_(void *argument) {
            (raw?size!=frame_size:(!size || size>=frame_size)) ||
            size+16>job.max_download_bytes || (more && index==9))
           return "Invalid stream frame";
-        size_t ahead=0;
+        size_t ahead=0,overlap=0;
         // While SPI is reading job.pixels, write only to private scratch.
         auto *pending=prefix?prefix.get():block;
         const size_t limit=std::min(size,capacity?capacity:sizeof(block));
@@ -722,10 +726,11 @@ void StagedImage::native_worker_(void *argument) {
             int got=read(pending+ahead,std::min(limit-ahead,sizeof(block)));
             if(got<=0)return "Stream prefix truncated";
             ahead+=got;
+            if(job.ready.load(std::memory_order_acquire))overlap=ahead;
           }else vTaskDelay(1);
         }
         if(cancelled())return "Image cancelled";
-        job.ahead=ahead;
+        job.ahead=overlap;
         job.wait_ms=(esp_timer_get_time()-begin)/1000;
         job.frame_crc=le32(header+12);
         job.wire_bytes=size+16;
