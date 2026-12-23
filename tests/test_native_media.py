@@ -228,7 +228,10 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stream_is_bounded_and_pixel_exact(self):
         from aiohttp.test_utils import TestClient, TestServer
-        frames = [media.pack_pixels(bytes([i*16,32,64])*(152*96),152,96) for i in range(10)]
+        import random
+        rng = random.Random(13)
+        frames = [media.pack_pixels(rng.randbytes(152*48*3)*2,152,96) for i in range(10)]
+        self.assertGreater(len(media.deflate_camera(frames[0])), 3*3072)
         sent = [frames[0]]
         async def next_frame(previous):
             self.assertEqual(previous, str(int.from_bytes(sent[-1][12:16], "little")))

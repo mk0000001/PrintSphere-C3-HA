@@ -37,7 +37,7 @@ class DisplaySchedule {
     return true;
   }
   static bool due(bool camera,bool ok,bool changed,uint32_t elapsed){
-    if(!ok)return elapsed>=(camera?1500U:30000U);
+    if(!ok)return elapsed>=(camera?500U:30000U);
     return elapsed>=(camera?60U:changed?2000U:60000U);
   }
  private:

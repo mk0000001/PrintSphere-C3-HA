@@ -262,7 +262,14 @@ class NativeImageView(HomeAssistantView):
                 # PSZ1 / PSR1 terminates the burst. Only PSS1 promises another frame.
                 last = (index == 9 or sent - start >= 1.15 or packet[:4] != b"PSZ1")
                 async with asyncio.timeout(1.5):
-                    await response.write(packet if last else b"PSS1" + packet[4:])
+                    # Allow the TLS terminator to flush small records. Large
+                    # writes can require a contiguous 16 KiB receive buffer
+                    # while both the LCD and DEFLATE decoder are live.
+                    wire = memoryview(packet if last else b"PSS1" + packet[4:])
+                    for offset in range(0, len(wire), 3072):
+                        if offset:
+                            await asyncio.sleep(0.002)
+                        await response.write(wire[offset:offset + 3072])
                 if last:
                     break
                 previous = str(int.from_bytes(frame[12:16], "little"))

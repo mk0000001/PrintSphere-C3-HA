@@ -698,11 +698,17 @@ void StagedImage::native_worker_(void *argument) {
       // Small compressed prefix only. TCP flow control holds the remainder.
       std::unique_ptr<uint8_t,decltype(release_scratch)> prefix(nullptr,release_scratch);
       size_t capacity=0;
-      for(size_t n:{8192U,4096U,2048U}){
+      for(size_t n:{4096U,2048U}){
         if(heap_caps_get_free_size(MALLOC_CAP_8BIT)<guard+n+2048 ||
            heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)<n)continue;
         prefix.reset(static_cast<uint8_t *>(heap_caps_malloc(n,MALLOC_CAP_8BIT)));
-        if(prefix){capacity=n;break;}
+        if(prefix){
+          if(secure && heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)<12288){
+            prefix.reset();
+            continue;
+          }
+          capacity=n;break;
+        }
       }
       uint8_t block[1024];
       job.path+=100;
@@ -894,7 +900,12 @@ void StagedImage::consume_native_worker_() {
   if (!native_task_.deallocate()) return;
   const bool cancelled = native_job_->cancel.load(std::memory_order_acquire) || active_generation_ != generation_;
   const char *error = native_job_->error;
-  if(error && !cancelled && native_job_->resolution==152)raw_until_=millis()+15000U;
+  // A closed socket is not a decoder error. Downgrade only malformed
+  // compressed payloads, never every subsequent request after a TLS retry.
+  if(error && !cancelled && native_job_->resolution==152 &&
+     (std::strstr(error,"inflate") || std::strstr(error,"CRC") ||
+      std::strstr(error,"Invalid stream") || std::strstr(error,"Invalid compressed")))
+    raw_until_=millis()+3000U;
   warm_=native_job_->connection;
   if(warm_){
     if(cancelled||error)close_idle_camera();
