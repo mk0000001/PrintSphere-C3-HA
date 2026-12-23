@@ -1,0 +1,26 @@
+{
+  "domain": "printsphere_bridge",
+  "name": "PrintSphere Bridge",
+  "version": "4.13.0",
+  "config_flow": true,
+  "documentation": "https://github.com/mk0000001/PrintSphere-C3-HA",
+  "iot_class": "local_push",
+  "dependencies": [
+    "esphome",
+    "http",
+    "image",
+    "camera",
+    "stream",
+    "panel_custom"
+  ],
+  "after_dependencies": [
+    "go2rtc",
+    "bambu_lab",
+    "moonraker"
+  ],
+  "codeowners": [
+    "@mk0000001"
+  ],
+  "requirements": [],
+  "issue_tracker": "https://github.com/mk0000001/PrintSphere-C3-HA/issues"
+}

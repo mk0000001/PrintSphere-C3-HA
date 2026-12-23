@@ -1,0 +1,2487 @@
+# PrintSphere C3 HA 4.13.0
+# Replace the complete firmware bundle together. Preserve your own secrets.yaml.
+substitutions:
+  device_name: printsphere-c3
+  screen_rotation: '0'
+  lcd_buffer: 12.5%
+  spi_rate: 40MHz
+  printing_rgb: 0,210,116
+  complete_rgb: 54,157,250
+  warning_rgb: 255,171,49
+  error_rgb: 255,67,67
+  level_rgb: 174,118,255
+  bezel_radius: '82'
+  bezel_step_degrees: '20'
+  bezel_direction: '1'
+  media_resolution: '128'
+  animation_max_fps: '60'
+  data_redraw_ms: '200'
+  navigation_redraw_ms: '16'
+  render_budget_us: '8000'
+  media_quiet_ms: '800'
+external_components:
+- source:
+    type: local
+    path: printsphere/components
+  components: [printsphere_image, printsphere_bambu]
+esphome:
+  name: ${device_name}
+  friendly_name: PrintSphere C3
+  min_version: 2026.11.2
+  includes:
+  - printsphere/printsphere_assets.h
+  - printsphere/printsphere_canvas.h
+  - printsphere/printsphere_media_draw.h
+  - printsphere/printsphere_policy.h
+  - printsphere/printsphere_status.h
+  - printsphere/printsphere_download.h
+  - printsphere/printsphere_download_bindings.h
+  - printsphere/printsphere_sources.h
+  - printsphere/printsphere_settings.h
+  - printsphere/printsphere_focus.h
+  - printsphere/printsphere_view_model.h
+  - printsphere/printsphere_moonraker.h
+  - printsphere/printsphere_info.h
+  - printsphere/printsphere_schedule.h
+  - printsphere/printsphere_runtime.h
+  loop_interval: 1ms
+  on_boot:
+  - priority: 220
+    then:
+    - lambda: |
+        using S=printsphere::DirectSources;
+        static_assert(S::PRINTERS==printsphere::SETTINGS_PRINTERS&&S::PRINTERS==printsphere::bambu::MAX_PROFILES,"Profile count mismatch");
+        using F=S::Field;
+        using A=S::AmsField;
+        using T=S::TrayField;
+        std::string config_error;
+        printsphere::settings_preference=global_preferences->make_preference<printsphere::Settings>(printsphere::SETTINGS_KEY);
+        auto saved_storage=std::unique_ptr<printsphere::Settings>(new(std::nothrow) printsphere::Settings{});
+        if(!saved_storage){id(config_notice)="Settings allocation failed";return;}
+        auto &saved=*saved_storage;
+        if(printsphere::settings_preference.load(&saved)) {
+          if(printsphere::validate_settings(saved,config_error))printsphere::printer_settings=saved;
+          else {id(config_notice)="Saved settings invalid; defaults active";ESP_LOGW("printsphere.config","Invalid v3 settings");}
+        } else {
+          bool migrated=false;
+          printsphere::SettingsMigration migration{};
+          {
+            auto prior=std::unique_ptr<printsphere::LegacySettingsV2>(new(std::nothrow) printsphere::LegacySettingsV2{});
+            auto pref=global_preferences->make_preference<printsphere::LegacySettingsV2>(0x50534346UL);
+            if(prior&&pref.load(prior.get()))migrated=printsphere::upgrade_settings(*prior,saved,migration,config_error);
+          }
+          if(!migrated){
+            auto prior=std::unique_ptr<printsphere::LegacySettingsV1>(new(std::nothrow) printsphere::LegacySettingsV1{});
+            auto pref=global_preferences->make_preference<printsphere::LegacySettingsV1>(0x50534345UL);
+            if(prior&&pref.load(prior.get()))migrated=printsphere::upgrade_settings(*prior,saved,migration,config_error);
+          }
+          if(migrated){
+            printsphere::printer_settings=saved;
+            if(!printsphere::settings_preference.save(&saved)||!global_preferences->sync())id(config_notice)="Migrated in RAM; save failed";
+            ESP_LOGI("printsphere.config","Existing profiles migrated to ten-slot configuration");
+          }
+        }
+        saved_storage.reset();
+        printsphere::ui_migration_preference=global_preferences->make_preference<uint32_t>(0x50534347UL);
+        uint32_t migration_stamp=0;
+        id(config_migrate_pending)=!printsphere::ui_migration_preference.load(&migration_stamp)||migration_stamp!=0x00040501UL;
+        printsphere::download_preference=global_preferences->make_preference<printsphere::DownloadBindings>(0x50534349UL);
+        printsphere::make_download_bindings({}, {}, printsphere::download_bindings,config_error);
+        printsphere::DownloadBindings download_saved{};
+        if(printsphere::download_preference.load(&download_saved)) {
+          if(printsphere::validate_download_bindings(download_saved,config_error))printsphere::download_bindings=download_saved;
+          else ESP_LOGW("printsphere.config","Invalid download bindings; default sensor names active");
+        }
+        printsphere::saved_download_bindings=printsphere::download_bindings;
+        id(bambu_lan).add_on_link_callback([](uint8_t p,bool connected){
+          if(printsphere::sources.link_direct(p,connected))id(dirty)=true;
+          printsphere::focus.link(printsphere::sources.linked(),millis());
+        });
+        id(bambu_lan).add_on_snapshot_callback([](uint8_t p,const esphome::printsphere_bambu::Telemetry &t){
+          printsphere::sources.link_direct(p,true);
+          printsphere::focus.link(printsphere::sources.linked(),millis());
+          printsphere::bambu::emit_snapshot(p,t,printsphere::sources,printsphere::focus,millis());
+        });
+        for(size_t p=0;p<printsphere::SETTINGS_PRINTERS;++p){
+          const auto &profile=printsphere::printer_settings.profiles[p];
+          id(bambu_lan).configure_slot(p,profile.backend==2&&printsphere::profile_enabled(profile),profile.host,profile.serial,profile.access_code,profile.dual!=0);
+        }
+        S::Config config{};
+        unsigned subscriptions=0;
+        auto core=[&](uint8_t p,F f,const std::string &entity,const char *attribute=nullptr) {
+          if(entity.empty())return;
+          const char *stable=printsphere::binding_names.intern(entity);
+          if(stable==nullptr)return;
+          id(ha_api)->subscribe_home_assistant_state(stable,attribute,
+            [p,f](esphome::StringRef value) {
+              if(!id(bindings_ok))return;
+              const uint32_t now=millis();
+              const bool linked=printsphere::has_ha_client(id(ha_api));
+              printsphere::sources.link(linked);printsphere::focus.link(printsphere::sources.linked(),now);
+              const std::string s(value.c_str(),value.size());
+              const bool media=f==F::COVER_URL||f==F::COVER_NATIVE_URL||f==F::CAMERA_URL||f==F::COVER_STAMP;
+              const bool changed=media?printsphere::sources.set_media(p,f,s):printsphere::sources.set(p,f,s);
+              if(changed&&S::valid_refresh(f,s))printsphere::focus.refreshed(p,now);
+            });
+          ++subscriptions;
+        };
+        auto ams=[&](uint8_t p,uint8_t u,A f,const std::string &entity,const char *attribute=nullptr) {
+          if(entity.empty())return;
+          const char *stable=printsphere::binding_names.intern(entity);
+          if(stable==nullptr)return;
+          id(ha_api)->subscribe_home_assistant_state(stable,attribute,
+            [p,u,f](esphome::StringRef value) {
+              if(!id(bindings_ok))return;
+              const uint32_t now=millis();
+              const bool linked=printsphere::has_ha_client(id(ha_api));
+              printsphere::sources.link(linked);printsphere::focus.link(printsphere::sources.linked(),now);
+              const std::string s(value.c_str(),value.size());
+              if(printsphere::sources.set_ams(p,u,f,s)&&S::valid_refresh(f,s))printsphere::focus.refreshed(p,now);
+            });
+          ++subscriptions;
+        };
+        auto tray=[&](uint8_t p,uint8_t u,uint8_t t,T f,const std::string &entity,const char *attribute=nullptr) {
+          if(entity.empty())return;
+          const char *stable=printsphere::binding_names.intern(entity);
+          if(stable==nullptr)return;
+          id(ha_api)->subscribe_home_assistant_state(stable,attribute,
+            [p,u,t,f](esphome::StringRef value) {
+              if(!id(bindings_ok))return;
+              const uint32_t now=millis();
+              const bool linked=printsphere::has_ha_client(id(ha_api));
+              printsphere::sources.link(linked);printsphere::focus.link(printsphere::sources.linked(),now);
+              const std::string s(value.c_str(),value.size());
+              if(printsphere::sources.set_tray(p,u,t,f,s)&&S::valid_refresh(f,s))printsphere::focus.refreshed(p,now);
+            });
+          ++subscriptions;
+        };
+        auto ext=[&](uint8_t p,uint8_t e,T f,const std::string &entity,const char *attribute=nullptr) {
+          if(entity.empty())return;
+          const char *stable=printsphere::binding_names.intern(entity);
+          if(stable==nullptr)return;
+          id(ha_api)->subscribe_home_assistant_state(stable,attribute,
+            [p,e,f](esphome::StringRef value) {
+              if(!id(bindings_ok))return;
+              const uint32_t now=millis();
+              const bool linked=printsphere::has_ha_client(id(ha_api));
+              printsphere::sources.link(linked);printsphere::focus.link(printsphere::sources.linked(),now);
+              const std::string s(value.c_str(),value.size());
+              if(printsphere::sources.set_external(p,e,f,s)&&S::valid_refresh(f,s))printsphere::focus.refreshed(p,now);
+            });
+          ++subscriptions;
+        };
+        auto moon=[&](uint8_t p,printsphere::MoonrakerAdapter::Input input,const std::string &entity,const char *attribute=nullptr) {
+          if(entity.empty())return;
+          const char *stable=printsphere::binding_names.intern(entity);
+          if(stable==nullptr)return;
+          id(ha_api)->subscribe_home_assistant_state(stable,attribute,
+            [p,input](esphome::StringRef value) {
+              if(!id(bindings_ok))return;
+              const uint32_t now=millis();
+              const bool linked=printsphere::has_ha_client(id(ha_api));
+              printsphere::sources.link(linked);printsphere::focus.link(printsphere::sources.linked(),now);
+              const std::string s(value.c_str(),value.size());
+              if(printsphere::moonraker.update(printsphere::sources,p,input,s)&&
+                 printsphere::moonraker.last_refresh_valid())printsphere::focus.refreshed(p,now);
+            });
+          ++subscriptions;
+        };
+        struct Spec {F field;const char *domain,*suffix,*attribute;bool dual;};
+        static constexpr Spec specs[]={
+          {F::STATUS,"sensor","print_status",nullptr,false},
+          {F::STAGE,"sensor","current_stage",nullptr,false},
+          {F::PROGRESS,"sensor","print_progress",nullptr,false},
+          {F::REMAINING,"sensor","remaining_time",nullptr,false},
+          {F::REMAINING_UNIT,"sensor","remaining_time","unit_of_measurement",false},
+          {F::NOZZLE,"sensor","nozzle_temperature",nullptr,false},
+          {F::LEFT_NOZZLE,"sensor","left_nozzle_temperature",nullptr,true},
+          {F::RIGHT_NOZZLE,"sensor","right_nozzle_temperature",nullptr,true},
+          {F::BED,"sensor","bed_temperature",nullptr,false},
+          {F::CHAMBER,"sensor","chamber_temperature",nullptr,true},
+          {F::LAYER,"sensor","current_layer",nullptr,false},
+          {F::TOTAL_LAYERS,"sensor","total_layer_count",nullptr,false},
+          {F::JOB,"sensor","task_name",nullptr,false},
+          {F::HMS,"binary_sensor","hms_errors",nullptr,false},
+          {F::PRINT_ERROR,"binary_sensor","print_error",nullptr,false},
+          {F::ACTIVE_NOZZLE,"sensor","active_nozzle",nullptr,true},
+          {F::ACTIVE_TRAY,"sensor","active_tray",nullptr,false},
+          {F::FILAMENT_STEP,"sensor","filament_change_status",nullptr,false},
+          {F::HOTEND_RACK,"sensor","hotend_rack",nullptr,true},
+          {F::HMS_COUNT,"binary_sensor","hms_errors","Count",false},
+          {F::PRINT_ERROR_CODE,"binary_sensor","print_error","code",false},
+          {F::PRINT_ERROR_MESSAGE,"binary_sensor","print_error","error",false},
+          {F::HMS_CODE_1,"binary_sensor","hms_errors","1-Code",false},
+          {F::HMS_MESSAGE_1,"binary_sensor","hms_errors","1-Error",false},
+          {F::HMS_CODE_2,"binary_sensor","hms_errors","2-Code",false},
+          {F::HMS_MESSAGE_2,"binary_sensor","hms_errors","2-Error",false},
+          {F::HMS_CODE_3,"binary_sensor","hms_errors","3-Code",false},
+          {F::HMS_MESSAGE_3,"binary_sensor","hms_errors","3-Error",false},
+        };
+        static constexpr F command_fields[]={F::PAUSE_STATE,F::RESUME_STATE,F::STOP_STATE};
+        static constexpr F command_names[]={F::PAUSE_NAME,F::RESUME_NAME,F::STOP_NAME};
+        static constexpr const char *tray_attrs[]={nullptr,"type","color","remain","active","empty","name"};
+        for(uint8_t p=0;p<printsphere::SETTINGS_PRINTERS;++p) {
+          const auto profile=printsphere::build_profile(printsphere::printer_settings,p);
+          if(!profile.enabled)continue;
+          printsphere::sources.configure_transport(p,profile.backend==2);
+          config[p].prefix=profile.prefix;
+          config[p].buttons=profile.buttons;
+          config[p].light=profile.light;
+          if(profile.backend==1) {
+            for(const auto &spec:printsphere::MoonrakerAdapter::sensor_specs)
+              moon(p,spec.input,"sensor."+profile.prefix+"_"+spec.suffix,spec.attribute);
+          } else if(profile.backend==0) for(const auto &spec:specs) {
+            if(spec.dual&&!profile.dual)continue;
+            core(p,spec.field,std::string(spec.domain)+"."+profile.prefix+"_"+spec.suffix,spec.attribute);
+          }
+          if(profile.backend==0)core(p,F::DOWNLOAD,printsphere::printer_settings.profiles[p].download_entity[0]?printsphere::printer_settings.profiles[p].download_entity:printsphere::download_entity_for(printsphere::download_bindings,profile.prefix),"display_state");
+          if(profile.backend!=2)for(uint8_t b=0;b<3;++b) {
+            core(p,command_fields[b],profile.buttons[b]);
+            core(p,command_names[b],profile.buttons[b],"friendly_name");
+          }
+          if(profile.backend!=2)core(p,F::LIGHT,profile.light);
+          core(p,F::COVER_URL,profile.cover,"entity_picture");
+          core(p,F::COVER_NATIVE_URL,profile.cover,"printsphere_rgb565_url");
+          core(p,F::CAMERA_URL,profile.camera,"entity_picture");
+          if(!profile.cover.empty())core(p,F::COVER_STAMP,profile.cover);
+          for(uint8_t u=0;u<4;++u) {
+            const auto &prefix=profile.ams[u];
+            if(prefix.empty())continue;
+            ams(p,u,A::TEMPERATURE,"sensor."+prefix+"_temperature");
+            ams(p,u,A::HUMIDITY,"sensor."+prefix+"_humidity");
+            ams(p,u,A::DRYING,"binary_sensor."+prefix+"_drying");
+            for(uint8_t t=0;t<4;++t) {
+              const std::string entity="sensor."+prefix+"_tray_"+std::to_string(t+1);
+              for(uint8_t f=0;f<static_cast<uint8_t>(T::NAME);++f)
+                tray(p,u,t,static_cast<T>(f),entity,tray_attrs[f]);
+            }
+          }
+          for(uint8_t e=0;e<3;++e) {
+            if(profile.external[e].empty())continue;
+            for(uint8_t f=0;f<static_cast<uint8_t>(T::COUNT);++f) {
+              if(f==static_cast<uint8_t>(T::REMAIN))continue;
+              ext(p,e,static_cast<T>(f),profile.external[e],tray_attrs[f]);
+            }
+          }
+        }
+        printsphere::sources.configure(config);
+        id(bindings_ok)=printsphere::binding_names.freeze();
+        id(binding_count)=subscriptions;
+        if(!id(bindings_ok)) {
+          id(config_notice)=printsphere::binding_names.error();
+          ESP_LOGE("printsphere.sources","Subscriptions disabled: %s",printsphere::binding_names.error());
+        } else {
+          ESP_LOGI("printsphere.sources","Registered %u direct subscriptions; %u unique entities, %u bytes",subscriptions,
+            static_cast<unsigned>(printsphere::binding_names.size()),static_cast<unsigned>(printsphere::binding_names.used_bytes()));
+        }
+  - priority: -100
+    then:
+    - lambda: |-
+        if(id(config_migrate_pending)) {
+          {auto c=id(focus_hold_seconds).make_call();c.set_value(3);c.perform();}
+          {auto c=id(focus_dwell_seconds).make_call();c.set_value(5);c.perform();}
+        auto draft=printsphere::draft_from_settings(printsphere::printer_settings);
+        draft.ha_base_url=id(cfg_ha_url).state;
+        draft.prefix[0]=id(cfg_p1_prefix).state;
+        draft.name[0]=id(cfg_p1_name).state;
+        draft.ams[0]=id(cfg_p1_ams).state;
+        draft.dual[0]=id(cfg_p1_kind).current_option()=="Dual nozzle"?1:0;
+        draft.backend[0]=id(cfg_p1_backend).current_option()=="Bambu LAN"?2:id(cfg_p1_backend).current_option()=="Klipper / Moonraker"?1:0;
+        draft.prefix[1]=id(cfg_p2_prefix).state;
+        draft.name[1]=id(cfg_p2_name).state;
+        draft.ams[1]=id(cfg_p2_ams).state;
+        draft.dual[1]=id(cfg_p2_kind).current_option()=="Dual nozzle"?1:0;
+        draft.backend[1]=id(cfg_p2_backend).current_option()=="Bambu LAN"?2:id(cfg_p2_backend).current_option()=="Klipper / Moonraker"?1:0;
+        draft.prefix[2]=id(cfg_p3_prefix).state;
+        draft.name[2]=id(cfg_p3_name).state;
+        draft.ams[2]=id(cfg_p3_ams).state;
+        draft.dual[2]=id(cfg_p3_kind).current_option()=="Dual nozzle"?1:0;
+        draft.backend[2]=id(cfg_p3_backend).current_option()=="Bambu LAN"?2:id(cfg_p3_backend).current_option()=="Klipper / Moonraker"?1:0;
+          if(printsphere::migrate_legacy_a1_draft(draft)) {
+            {auto c=id(cfg_p2_prefix).make_call();c.set_value(draft.prefix[1]);c.perform();}
+            {auto c=id(cfg_p3_prefix).make_call();c.set_value(draft.prefix[2]);c.perform();}
+          }
+          const uint32_t stamp=0x00040501UL;
+          if(printsphere::ui_migration_preference.save(&stamp)&&global_preferences->sync())id(config_migrate_pending)=false;
+        }
+        {auto c=id(cfg_ha_url).make_call();c.set_value(printsphere::printer_settings.ha_base_url);c.perform();}
+        {auto c=id(cfg_p1_prefix).make_call();c.set_value(printsphere::printer_settings.profiles[0].prefix);c.perform();}
+        {auto c=id(cfg_p1_name).make_call();c.set_value(printsphere::printer_settings.profiles[0].name);c.perform();}
+        {auto c=id(cfg_p1_ams).make_call();c.set_value(printsphere::printer_settings.profiles[0].ams_prefixes);c.perform();}
+        {auto c=id(cfg_p1_backend).make_call();c.set_option(printsphere::printer_settings.profiles[0].backend==2?"Bambu LAN":printsphere::printer_settings.profiles[0].backend==1?"Klipper / Moonraker":"Bambu Lab");c.perform();}
+        {auto c=id(cfg_p1_kind).make_call();c.set_option(printsphere::printer_settings.profiles[0].dual?"Dual nozzle":"Single nozzle");c.perform();}
+        {auto c=id(cfg_p2_prefix).make_call();c.set_value(printsphere::printer_settings.profiles[1].prefix);c.perform();}
+        {auto c=id(cfg_p2_name).make_call();c.set_value(printsphere::printer_settings.profiles[1].name);c.perform();}
+        {auto c=id(cfg_p2_ams).make_call();c.set_value(printsphere::printer_settings.profiles[1].ams_prefixes);c.perform();}
+        {auto c=id(cfg_p2_backend).make_call();c.set_option(printsphere::printer_settings.profiles[1].backend==2?"Bambu LAN":printsphere::printer_settings.profiles[1].backend==1?"Klipper / Moonraker":"Bambu Lab");c.perform();}
+        {auto c=id(cfg_p2_kind).make_call();c.set_option(printsphere::printer_settings.profiles[1].dual?"Dual nozzle":"Single nozzle");c.perform();}
+        {auto c=id(cfg_p3_prefix).make_call();c.set_value(printsphere::printer_settings.profiles[2].prefix);c.perform();}
+        {auto c=id(cfg_p3_name).make_call();c.set_value(printsphere::printer_settings.profiles[2].name);c.perform();}
+        {auto c=id(cfg_p3_ams).make_call();c.set_value(printsphere::printer_settings.profiles[2].ams_prefixes);c.perform();}
+        {auto c=id(cfg_p3_backend).make_call();c.set_option(printsphere::printer_settings.profiles[2].backend==2?"Bambu LAN":printsphere::printer_settings.profiles[2].backend==1?"Klipper / Moonraker":"Bambu Lab");c.perform();}
+        {auto c=id(cfg_p3_kind).make_call();c.set_option(printsphere::printer_settings.profiles[2].dual?"Dual nozzle":"Single nozzle");c.perform();}
+        // v4.5.7 restored 2/3-second dwell values; enforce the new lower bound
+        // in the HA entity as well as AutoFocus, without resetting longer holds.
+        const float saved_dwell=id(focus_dwell_seconds).state;
+        if(!std::isfinite(saved_dwell)||saved_dwell<5.0f) {
+          auto c=id(focus_dwell_seconds).make_call();c.set_value(5);c.perform();
+        }
+        // Template numbers restore before this -100 callback. Migrate only the
+        // former 900ms default once; later deliberate 900ms choices remain valid.
+        // This marker is independent of the A1/focus migration above.
+        auto smoothing_preference=global_preferences->make_preference<uint32_t>(0x50534348UL);
+        uint32_t smoothing_stamp=0;
+        if(!smoothing_preference.load(&smoothing_stamp)||smoothing_stamp!=0x00040503UL) {
+          const float previous=id(needle_smooth_time).state;
+          const bool change=previous==900.0f||!std::isfinite(previous)||previous<100.0f||previous>2000.0f;
+          if(change){auto c=id(needle_smooth_time).make_call();c.set_value(1500);c.perform();}
+          // Persist the number before its completion marker. Read back a changed
+          // value because TemplateNumber::control does not report save failure.
+          bool persisted=global_preferences->sync();
+          if(change&&persisted){
+            auto number_preference=id(needle_smooth_time).make_entity_preference<float>();
+            float stored=0;
+            persisted=number_preference.load(&stored)&&stored==1500.0f;
+          }
+          if(persisted){
+            const uint32_t stamp=0x00040503UL;
+            if(!smoothing_preference.save(&stamp)||!global_preferences->sync())
+              ESP_LOGW("printsphere.config","Needle timing migration marker save failed; retry on next boot");
+          }else ESP_LOGW("printsphere.config","Needle timing save failed; retry on next boot");
+        }
+        auto &ui=printsphere::ui;
+        const auto choice=id(selected_printer).current_option();
+        printsphere::sources.select(std::clamp(atoi(choice.c_str()+8)-1,0,9));
+        id(bambu_lan).set_selected(static_cast<int>(printsphere::sources.selected()));
+        id(media_profile)=printsphere::sources.profile_name();
+        ui.target_fps=${animation_max_fps};
+        ui.data_gap_ms=${data_redraw_ms};
+        ui.nav_gap_ms=${navigation_redraw_ms};
+        ui.render_budget_us=${render_budget_us};
+        ui.draw=[](printsphere::StripCanvas &it) {
+          const Color bg(0,8,16), white(238,245,250), muted(148,171,191), track(25,44,63), green(${printing_rgb}), blue(${complete_rgb}), orange(${warning_rgb}), red(${error_rgb}), violet(${level_rgb}), tile(22,31,41);
+          const auto &v=printsphere::ui.view.status;
+          const bool linked=printsphere::ui.view.linked;
+          const bool ready=printsphere::ui.view.ready && v.size()==19;
+          auto get=[&](size_t i)->const char* { return ready && i<v.size()?v[i].c_str():"-"; };
+          auto num=[](const char *s)->float { char *end=nullptr; float f=strtof(s,&end); return end!=s && *end=='\0' && std::isfinite(f)?f:NAN; };
+          auto ascii=[](const std::string &s,size_t n) { std::string a; a.reserve(n); for(unsigned char c:s) { if(a.size()>=n)break; if(c>=32 && c<=126)a+=(char)c; else if(c>=192)a+='?'; } return a; };
+          auto clean=[&](const char*s,size_t n){return ascii(s,n);};
+          // Use actual font metrics; truncate variable strings to the allowed bounding box.
+          auto fitted=[&](int x,int y,auto font,const char *raw,Color c,Color back,int max_width,int max_height) {
+            if(!it.intersects(x-max_width/2-1,y-max_height/2-1,max_width+2,max_height+2))return;
+            std::string value=raw; int bx,by,w,h;
+            it.get_text_bounds(x,y,value.c_str(),font,TextAlign::CENTER,&bx,&by,&w,&h);
+            if(w>max_width) {
+              const std::string ellipsis="..";
+              while(!value.empty()) {
+                value.pop_back(); std::string candidate=value+ellipsis;
+                it.get_text_bounds(x,y,candidate.c_str(),font,TextAlign::CENTER,&bx,&by,&w,&h);
+                if(w<=max_width){value=candidate;break;}
+              }
+            }
+            if(value.empty())return;
+            it.get_text_bounds(x,y,value.c_str(),font,TextAlign::CENTER,&bx,&by,&w,&h);
+            // Font measure() reports line metrics; a glyph descender can extend
+            // one pixel beyond that box. The conservative slot check above and
+            // the glyph-aware rasterizer clip the actual ink correctly.
+            if(w>max_width||h>max_height)return;
+            it.print(x,y,font,c,TextAlign::CENTER,value.c_str(),back);
+          };
+          // For subpages: bound actual text by a conservative circle inside the outer rim.
+          auto safe_width=[&](int x,int y,int height) {
+            float dy=std::abs(y-120)+height*0.5f+1;
+            float half=sqrtf(std::max(0.0f,109.0f*109.0f-dy*dy));
+            return std::max(0,(int)(2*(half-std::abs(x-120)-1)));
+          };
+          auto text=[&](int x,int y,const char*s,Color c=Color(238,245,250),Color back=Color(0,8,16)){fitted(x,y,id(f_small),s,c,back,safe_width(x,y,18),18);};
+          auto mid=[&](int x,int y,const char*s,Color c=Color(238,245,250),Color back=Color(0,8,16)){fitted(x,y,id(f_medium),s,c,back,safe_width(x,y,24),24);};
+          auto temp=[&](float t,char *out,size_t n){if(std::isfinite(t)&&t>=-40&&t<=500)snprintf(out,n,"%.0f C",t);else snprintf(out,n,"-- C");};
+          auto hexcolor=[](std::string s){if(!s.empty()&&s[0]=='#')s.erase(0,1);if(s.size()!=6&&s.size()!=8)return Color(95,105,115);char *end=nullptr; unsigned long x=strtoul(s.c_str(),&end,16);if(*end)return Color(95,105,115);if(s.size()==8)x>>=8;return Color((x>>16)&255,(x>>8)&255,x&255);};
+          std::string ps=get(1); for(auto &c:ps)c=tolower((unsigned char)c);
+          const bool online=ready&&ps!="unknown"&&ps!="unavailable"&&ps!="offline"&&ps!="not_configured"&&ps!="-";
+          const bool running=online&&(ps=="running"||ps=="printing"), paused=online&&(ps=="pause"||ps=="paused"), preparing=online&&ps=="prepare";
+          const bool done=online&&(ps=="finish"||ps=="finished");
+          const auto &flags=printsphere::ui.view.flags;
+          const bool err=flags.error;
+          const auto &download=printsphere::ui.view.download;
+          const bool downloading=ready&&download.preparing;
+          const float pf=downloading?download.target():num(get(3)); const bool p_ok=online&&std::isfinite(pf)&&pf>=0&&pf<=100; const int progress=p_ok?(int)lroundf(pf):0;
+          Color accent=muted;
+          if(err)accent=red;
+          else if(paused||flags.motion==printsphere::status::Motion::HOME||flags.material!=printsphere::status::Material::NONE||flags.thermal==printsphere::status::Thermal::HEAT)accent=orange;
+          else if(flags.thermal==printsphere::status::Thermal::COOL||done)accent=blue;
+          else if(flags.motion==printsphere::status::Motion::LEVEL||flags.motion==printsphere::status::Motion::CALIBRATE)accent=violet;
+          else if(downloading)accent=blue;
+          else if(running)accent=green;
+          const char *status=!err&&downloading?(download.verified?"DOWNLOADING":"FILE PREP"):flags.label;
+
+          const bool job=running||paused||preparing||done||err;
+          const bool manual_activity=online&&!running&&!paused&&!preparing&&
+            (flags.motion!=printsphere::status::Motion::NONE||flags.material!=printsphere::status::Material::NONE||flags.thermal==printsphere::status::Thermal::HEAT);
+          const bool dual=printsphere::ui.view.dual_nozzle;
+          const int pg=printsphere::ui.view.page;
+          const bool home_bottom=pg==0&&it.intersects(65,174,110,42);
+          bool left_active=false,right_active=false;
+          if(home_bottom||pg==1){
+            std::string active_side=get(14);
+            for(auto &ch:active_side)ch=tolower((unsigned char)ch);
+            left_active=active_side=="left"||active_side=="l";
+            right_active=active_side=="right"||active_side=="r";
+          }
+          static const int8_t sections[]={0,1,2,6,7,9,10,11,12};
+          constexpr int section_count=sizeof(sections)/sizeof(sections[0]);
+          int section_index=0;
+          for(int i=0;i<section_count;i++) if(sections[i]==(pg==8?7:pg)) section_index=i;
+          printsphere::backdrop(it,pg==0);
+          const bool ceremony=printsphere::ui.view.ceremony!=printsphere::Policy::Ceremony::NONE;
+          if(pg==0 && (ceremony||(p_ok&&job))) {
+              const auto &s=printsphere::ui.view;
+              printsphere::needle_trail(it,s.needle_value,s.needle_tail_value,Color(115,200,255),s.needle_glow_alpha);
+              printsphere::needle_glow(it,s.needle_value,s.needle_glow_alpha,Color(100,190,255));
+            }
+          if(pg==0 && (ceremony||(p_ok&&job)))
+            printsphere::needle(it,printsphere::ui.view.needle_value,err?red:paused?orange:white);
+          char a[32],b[32],c[32],buf[80];
+          if(pg!=0&&pg!=7&&pg!=8) text(120,29,printsphere::ui.view.printer_name.c_str(),muted);
+          if(pg==0){
+            // Center well, scale annulus and lower information well never overlap.
+            fitted(120,70,id(f_small),printsphere::ui.view.printer_name.c_str(),white,bg,64,18);
+            it.line(154,74,156,76,muted);it.line(156,76,158,74,muted);
+            const char *short_status=ceremony?(printsphere::ui.view.ceremony==printsphere::Policy::Ceremony::HA_LINK?"LINK TEST":"STARTUP TEST"):!ready?(printsphere::ui.view.holding_live_data&&linked?"PREPARING TEST":linked?"WAIT RAW DATA":printsphere::ui.view.direct_lan?"LAN CONNECT":"HA CONNECT"):!online&&!printsphere::ui.view.status.empty()&&ps!="offline"&&ps!="unavailable"?"STATUS N/A":status;
+            fitted(120,86,id(f_tiny),short_status,ceremony?blue:accent,bg,86,14);
+            if(it.intersects(80,91,80,67)){
+              printsphere::InfoRenderData info;
+              info.ready=ready&&!ceremony;info.progress_available=p_ok&&job;info.progress=pf;
+              info.preparing=downloading;info.download_verified=download.verified;info.complete=done&&!manual_activity;info.active_job=job&&!manual_activity;
+              info.dual_nozzle=dual;info.remaining_minutes=num(get(4));info.nozzle=num(get(5));
+              info.left_nozzle=num(get(6));info.right_nozzle=num(get(7));info.bed=num(get(8));
+              info.image_available=printsphere::ui.view.image_ready&&printsphere::ui.view.image_generation==id(thumb).generation()&&id(thumb).is_loaded()&&id(image_page)==0&&id(image_profile)==printsphere::ui.view.media_profile;
+              info.image_pending=printsphere::ui.view.image_loading;
+              printsphere::render_info(info,ceremony?printsphere::InfoItem::PROGRESS:static_cast<printsphere::InfoItem>(printsphere::ui.view.info_item),
+                [&](int x,int y,const char *value,printsphere::InfoFont role,int w,int h){
+                  auto *font=role==printsphere::InfoFont::VALUE?id(f_large):role==printsphere::InfoFont::DETAIL?id(f_medium):role==printsphere::InfoFont::COMPACT?id(f_small):id(f_tiny);
+                  fitted(x,y,font,value,white,bg,w,h);
+                },[&](int x,int y,int w,int h){
+                  // PNG/JPEG keeps its aspect ratio; center the decoded frame in the well.
+                  const int iw=id(thumb).get_width(),ih=id(thumb).get_height();
+                  return printsphere::draw_media(it,id(thumb).get_data_start(),iw,ih,x+w/2,y+h/2,w,h,false);
+                });
+            }
+            printsphere::lamps(it,printsphere::ui.view);
+            // Reject the information well BEFORE float parsing/formatting.
+            // Most needle/glow rectangles never touch these lower labels.
+            if(home_bottom){
+            float m=num(get(4));
+            if(online&&job&&!done&&!downloading&&std::isfinite(m)&&m>=0&&m<60000){int n=lroundf(m);snprintf(buf,sizeof(buf),"%dh %02dm",n/60,n%60);}else snprintf(buf,sizeof(buf),"%s",manual_activity?status:done?"FINISHED":"--");
+            // Time-only glyph subset excludes letters in HOMING/HEATING/etc.
+            // Reuse the full18px font for live operation labels.
+            const bool caption=manual_activity||done;
+            fitted(120,190,caption?id(f_small):id(f_time),buf,white,bg,94,22);
+            const float nt=ready?num(get(5)):NAN,bt=ready?num(get(8)):NAN;
+            if(std::isfinite(nt)&&nt>=-40&&nt<=500)snprintf(a,sizeof(a),"%.0f",nt);else snprintf(a,sizeof(a),"--");
+            if(std::isfinite(bt)&&bt>=-40&&bt<=500)snprintf(b,sizeof(b),"%.0f",bt);else snprintf(b,sizeof(b),"--");
+            if(dual){
+              const float lt=ready?num(get(6)):NAN,rt=ready?num(get(7)):NAN;
+              if(std::isfinite(lt)&&lt>=-40&&lt<=500)snprintf(a,sizeof(a),"%.0f",lt);else snprintf(a,sizeof(a),"--");
+              if(std::isfinite(rt)&&rt>=-40&&rt<=500)snprintf(c,sizeof(c),"%.0f",rt);else snprintf(c,sizeof(c),"--");
+              // L/R are independent real temperatures. '>' marks only a known active side.
+              if(!std::isfinite(lt)&&!std::isfinite(rt)&&std::isfinite(nt))
+            snprintf(buf,sizeof(buf),"N%.0f  B%s C",nt,b);
+          else snprintf(buf,sizeof(buf),"L%s%.6s R%s%.6s B%.6s",left_active?">":"",a,right_active?">":"",c,b);
+            }else snprintf(buf,sizeof(buf),"N%s  B%s C",a,b);
+            fitted(120,209,id(f_tiny),buf,muted,bg,104,14);
+            }
+          }else if(pg==1){
+            mid(120,49,"TEMPERATURES",accent);
+            if(dual){
+              temp(ready?num(get(6)):NAN,a,sizeof(a));temp(ready?num(get(7)):NAN,b,sizeof(b));
+              snprintf(buf,sizeof(buf),"LEFT%s  %s",left_active?">":"",a);mid(120,75,buf,left_active?white:muted);
+              snprintf(buf,sizeof(buf),"RIGHT%s  %s",right_active?">":"",b);mid(120,100,buf,right_active?white:muted);
+              temp(ready?num(get(8)):NAN,a,sizeof(a));snprintf(buf,sizeof(buf),"Bed %s",a);mid(120,126,buf);
+              if(!std::isfinite(num(get(6)))&&!std::isfinite(num(get(7)))&&std::isfinite(num(get(5)))) {
+            temp(num(get(5)),b,sizeof(b));snprintf(buf,sizeof(buf),"Active %s",b);
+          } else {temp(ready?num(get(9)):NAN,b,sizeof(b));snprintf(buf,sizeof(buf),"Chamber %s",b);}
+          text(120,148,buf);
+              snprintf(buf,sizeof(buf),"Layer %s / %s",clean(get(10),8).c_str(),clean(get(11),8).c_str());text(120,168,buf);
+              text(120,186,clean(get(12),18).c_str(),muted);
+            }else{
+              temp(ready?num(get(5)):NAN,a,sizeof(a));snprintf(buf,sizeof(buf),"Nozzle %s",a);mid(120,77,buf);
+              text(120,99,"SINGLE NOZZLE",muted);
+              temp(ready?num(get(8)):NAN,b,sizeof(b));snprintf(buf,sizeof(buf),"Bed %s",b);mid(120,126,buf);
+              snprintf(buf,sizeof(buf),"Layer %s / %s",clean(get(10),8).c_str(),clean(get(11),8).c_str());text(120,154,buf);
+              text(120,180,clean(get(12),18).c_str(),muted);
+            }
+          }else if(pg==2){
+            const int ams=printsphere::ui.view.ams_index;
+            const auto &q=ams==0?printsphere::ui.view.ams1:ams==1?printsphere::ui.view.ams2:ams==2?printsphere::ui.view.ams3:printsphere::ui.view.ams4;
+            snprintf(buf,sizeof(buf),"AMS %d/4 >",ams+1);mid(120,49,buf,accent);
+            if(!online||q.size()!=21||q[0]!=get(0)||q[1]!="1"){text(120,104,"No AMS data",muted);text(120,123,"Check HA mapping",muted);}
+            else {
+              for(int i=0;i<4;i++){int x=48+i*37; int k=5+i*4;Color co=hexcolor(q[k+1]); bool active=q[k+3]=="1"; if(active)it.filled_rectangle(x-2,72,35,64,green);it.filled_rectangle(x,74,31,60,tile);it.filled_circle(x+15,92,12,co);it.filled_circle(x+15,92,4,bg);fitted(x+15,115,id(f_small),ascii(q[k],5).c_str(),white,tile,29,18);float r=num(q[k+2].c_str());if(std::isfinite(r)&&r>=0&&r<=100){it.filled_rectangle(x+3,126,(int)(25*r/100),4,co);snprintf(buf,sizeof(buf),"%.0f%%",r);}else snprintf(buf,sizeof(buf),"--");text(x+15,143,buf,muted);}
+              snprintf(buf,sizeof(buf),"%s C / %s%%",ascii(q[2],8).c_str(),ascii(q[3],8).c_str());text(120,160,buf);text(120,175,q[4]=="1"?"DRYING":q[4]=="0"?"NOT DRYING":"DRYING N/A",muted);
+            }
+          }else if(pg==6){
+            mid(120,49,"EXTERNAL SPOOL",accent);const auto &q=printsphere::ui.view.external;
+            if(online&&q.size()==6&&q[0]==get(0)){it.filled_circle(120,95,26,hexcolor(q[2]));it.filled_circle(120,95,8,bg);mid(120,135,ascii(q[1],12).c_str());text(120,155,q[3]=="1"?"ACTIVE":"EXTERNAL",q[3]=="1"?green:muted);text(120,174,ascii(q[4],24).c_str(),muted);}else text(120,110,"No spool data",muted);
+          }else if(pg==7||pg==8){
+            const bool camera_view=pg==8;
+            const bool loaded=linked&&printsphere::ui.view.image_generation==id(thumb).generation()
+              &&id(thumb).is_loaded()&&id(image_ok)&&!id(image_busy)&&id(image_page)==pg
+              &&id(image_profile)==printsphere::ui.view.media_profile;
+            if((camera_view&&loaded)||it.intersects(0,38,240,150)){
+              if(loaded){
+                printsphere::draw_media(it,id(thumb).get_data_start(),id(thumb).get_width(),id(thumb).get_height(),
+                                      120,camera_view?120:113,camera_view?234:156,camera_view?234:150,camera_view);
+              }else{
+                text(120,108,id(image_busy)?"Loading...":"No image",muted);
+                text(120,128,clean(id(media_reason).c_str(),26).c_str(),muted);
+              }
+            }
+            if(it.intersects(0,0,240,38)){
+              if(!camera_view)it.filled_rectangle(55,9,130,29,bg);
+              fitted(120,16,id(f_small),printsphere::ui.view.printer_name.c_str(),white,bg,78,18);
+              fitted(70,25,id(f_small),"<",white,bg,16,18);
+              fitted(170,25,id(f_small),">",white,bg,16,18);
+              const char *label=ready?status:"WAIT";
+              if(p_ok)snprintf(buf,sizeof(buf),"%.14s  %d%%",label,progress);
+              else snprintf(buf,sizeof(buf),"%.16s",label);
+              fitted(120,31,id(f_tiny),buf,accent,bg,92,14);
+            }
+            if(it.intersects(0,188,240,52)){
+              if(!camera_view)it.filled_rectangle(66,188,108,45,bg);
+              printsphere::lamps(it,printsphere::ui.view,196,true);
+              const float nt=ready?num(get(5)):NAN,bt=ready?num(get(8)):NAN;
+              if(std::isfinite(nt))snprintf(a,sizeof(a),"%.0f",nt);else strcpy(a,"--");
+              if(std::isfinite(bt))snprintf(b,sizeof(b),"%.0f",bt);else strcpy(b,"--");
+              snprintf(buf,sizeof(buf),"N%.4s  B%.4s C",a,b);
+              fitted(120,210,id(f_tiny),buf,muted,bg,104,14);
+            }
+          }else if(pg==9){
+            mid(120,49,"HMS / ERRORS",accent);const auto &q=printsphere::ui.view.errors;
+            if(!ready)text(120,100,"No printer data",muted);else if(!err&&printsphere::sources.h2c_notice(printsphere::sources.selected())){text(120,95,"HMS NOTICE",muted);text(120,117,printsphere::sources.value(printsphere::DirectSources::Field::HMS_CODE_1).c_str(),white);}else if(!err)text(120,100,std::string(get(13))=="0"?"No reported errors":"Error data unavailable",std::string(get(13))=="0"?green:muted);
+            else {text(120,70,"ACTIVE ERROR",red);if(q.size()==2&&q[0]==get(0)){std::string s=ascii(q[1],150); for(int i=0;i<5 && i*27<(int)s.size();i++)text(120,90+i*17,s.substr(i*27,27).c_str());}else text(120,105,"See Home Assistant",muted);}
+          }else if(pg==10){
+            mid(120,47,"CONTROLS",accent);
+            const bool enabled=online&&std::string(get(18))=="1"&&std::string(get(15)).size()==4;
+            auto bt=[&](int x,int y,int w,int h,const char*s,bool ok,Color co){it.filled_rectangle(x,y,w,h,ok?co:tile);text(x+w/2,y+h/2,s,ok?bg:muted,ok?co:tile);};
+            const auto flags=std::string(get(15));
+            bt(43,62,75,31,"PAUSE",enabled&&flags[0]=='1'&&running,orange);bt(122,62,75,31,"RESUME",enabled&&flags[1]=='1'&&paused,green);
+            bt(43,101,154,31,std::string(get(16))=="on"?"LIGHT OFF":"LIGHT ON",enabled&&flags[3]=='1',blue);
+            bt(43,140,154,31,printsphere::ui.view.confirm_stop!=0?"CONFIRM STOP":"STOP",enabled&&flags[2]=='1'&&(running||paused||preparing),red);
+            if(!enabled && printsphere::ui.view.notice.empty())text(120,179,"Controls locked / offline",muted);
+          }else if(pg==11){
+            mid(120,47,"PRINTERS",accent);
+            for(int i=0;i<3;i++) {
+              const int p=printsphere::ui.view.picker_offset+i;if(p>=10)break;
+              const bool selected=printsphere::ui.view.selected_profile==p;
+              const Color back=selected?Color(19,48,65):tile;
+              it.filled_rectangle(45,58+i*36,150,32,back);it.rectangle(45,58+i*36,150,32,selected?blue:track);
+              fitted(120,68+i*36,id(f_small),printsphere::ui.view.printer_names[p].c_str(),white,back,140,18);
+              fitted(120,83+i*36,id(f_tiny),printsphere::ui.view.printer_states[p].c_str(),selected?blue:muted,back,136,14);
+            }
+            snprintf(buf,sizeof(buf),"<  %d-%d / 10  >",printsphere::ui.view.picker_offset+1,std::min(10,printsphere::ui.view.picker_offset+3));
+            text(120,177,buf,muted);
+          }else{
+            const auto &v=printsphere::ui.view;
+            mid(120,46,v.display_settings_tab==0?"< CENTER >":"< DISPLAY >",accent);
+            for(int row=0;row<5;++row){
+              const int y=65+row*24;it.filled_rectangle(44,y-10,152,22,tile);
+              if(v.display_settings_tab==0){
+                const char *names[]={"AUTO ROTATE","PROGRESS","THUMBNAIL","TIME LEFT","TEMPERATURE"};
+                const bool on=row==0?v.center_auto:(v.center_mask&(1U<<(row-1)))!=0;
+                snprintf(buf,sizeof(buf),"%s: %s",names[row],on?"ON":"OFF");
+              }else{
+                if(row==0)snprintf(buf,sizeof(buf),"CENTER: %ds",v.center_seconds);
+                if(row==1)snprintf(buf,sizeof(buf),"PAGES: %s",v.auto_pages?"ON":"OFF");
+                if(row==2)snprintf(buf,sizeof(buf),"PAGE: %ds",v.page_seconds);
+                if(row==3)snprintf(buf,sizeof(buf),"AUTO DIM: %s",v.auto_dim?"ON":"OFF");
+                if(row==4)snprintf(buf,sizeof(buf),"AUTO OFF: %s",v.auto_off?"ON":"OFF");
+              }
+              fitted(120,y,id(f_small),buf,white,tile,148,18);
+            }
+
+          }
+          if(!printsphere::ui.view.notice.empty() && (pg==10||pg==11))text(120,185,printsphere::ui.view.notice.c_str(),white);
+          const bool compact_footer=pg==0||pg==7||pg==8;
+          const int footer=compact_footer?225:207; const int left=compact_footer?96:86, right=compact_footer?144:154;
+          if(it.intersects(left-9,footer-10,right-left+18,20)){
+            auto footer_font=compact_footer?id(f_tiny):id(f_small); fitted(left,footer,footer_font,"<",muted,bg,16,18);snprintf(buf,sizeof(buf),"%d/%d",section_index+1,section_count);fitted(120,footer,footer_font,buf,muted,bg,35,18);fitted(right,footer,footer_font,">",muted,bg,16,18);
+          }
+        };
+        ui.policy.begin(millis());
+        id(dirty)=true;
+        id(focus_initialized)=true;
+  on_loop:
+    then:
+    - lambda: |-
+        auto &ui=printsphere::ui;
+        const uint32_t now=millis();
+        auto &sources=printsphere::sources;
+        const bool service_now=ui.busy()||ui.ota||ui.policy.active()||id(touching)||id(page)!=ui.shown_page;
+        if(!printsphere::display_schedule.service(now,sources.revision(),service_now,
+            !id(auto_sleeping)&&id(lcd_backlight).current_values.is_on()))return;
+        const float smoothing=id(needle_smooth_time).state;
+        ui.needle_smoothing_ms=std::isfinite(smoothing)&&smoothing>=100.0f&&smoothing<=2000.0f?
+          static_cast<uint32_t>(smoothing):1500U;
+        if(!id(image_busy)&&(!id(media_need_network)||id(page)!=8||ui.ota))id(thumb).close_idle_camera();
+        id(bambu_lan).set_paused(ui.ota||id(media_need_network)||id(image_busy)||!id(thumb).network_idle()||ui.policy.active());
+        auto printer_status_label=[&](size_t p) {
+          auto state=sources.value(p,printsphere::DirectSources::Field::STATUS);
+          if(!printsphere::profile_enabled(printsphere::printer_settings.profiles[p]))state="DISABLED";
+          else if(state.empty()||state=="unknown"||state=="None")state="WAITING";
+          for(auto &ch:state)ch=static_cast<char>(toupper(static_cast<unsigned char>(ch)));
+          return state;
+        };
+        const bool ha_linked=id(bindings_ok)&&printsphere::has_ha_client(id(ha_api));
+        if(sources.link(ha_linked))id(dirty)=true;
+        auto &focus=printsphere::focus;
+        focus.link(sources.linked(),now);
+        focus.set_enabled(id(auto_follow).state,now);
+        focus.config.manual_hold_ms=static_cast<uint32_t>(id(focus_hold_seconds).state*1000.0f);
+        const float dwell=id(focus_dwell_seconds).state;
+        focus.config.dwell_ms=std::isfinite(dwell)?
+          static_cast<uint32_t>(std::clamp(dwell,5.0f,60.0f)*1000.0f):5000U;
+        focus.config.follow_stages=true;
+        focus.config.latest_updates=id(page)!=7&&id(page)!=8;
+        printsphere::source_view_model.observe(sources,focus,now,[&](size_t p){
+          // Hidden slots still update the picker without rebuilding the gauge.
+          if(id(page)==11&&ui.view.printer_states[p]!=printer_status_label(p))id(dirty)=true;
+        });
+        const bool interaction=id(touching)||id(confirm_stop)!=0||id(send_cmd).is_running()||ui.ota||!id(focus_initialized);
+        const auto decision=focus.tick(now,sources.selected(),interaction,ui.policy.hold_live_data()&&sources.ready());
+        if(decision) {
+          static constexpr const char *options[]={"Printer 1","Printer 2","Printer 3","Printer 4","Printer 5","Printer 6","Printer 7","Printer 8","Printer 9","Printer 10"};
+          if(decision.changed) {
+            id(focus_automatic_change)=true;
+            auto c=id(selected_printer).make_call();c.set_option(options[decision.target]);c.perform();
+            id(focus_automatic_change)=false;
+          }
+          id(focus_last_reason)=std::string(printsphere::printer_settings.profiles[decision.target].name)+": "+focus.label(decision.event);
+          // Routine freshness-based focus keeps the independent0/1 page cycle.
+          // Real events may bring the gauge forward; neither is a user touch.
+          using FocusEvent=printsphere::AutoFocus::Event;
+          const bool routine_focus=decision.event==FocusEvent::DATA_UPDATED||decision.event==FocusEvent::INITIAL_DATA;
+          if(!routine_focus||(id(page)>1&&id(page)!=7&&id(page)!=8)){id(page)=0;id(last_auto)=now;}
+          id(dirty)=true;
+          if(!decision.bootstrap)ui.policy.cancel(now);
+          ui.force_refresh();
+          if(id(wake_on_event).state&&(id(auto_sleeping)||id(dimmed)||!id(lcd_backlight).current_values.is_on())) {
+            id(auto_sleeping)=false;id(dimmed)=false;
+            auto light=id(lcd_backlight).turn_on();light.set_brightness(id(normal_brightness).state/100.0f);light.perform();
+          }
+          ESP_LOGI("printsphere.focus","%s",id(focus_last_reason).c_str());
+        }
+        const bool linked=sources.selected_linked();
+        ui.policy.observe_link(linked,now);
+        const bool source_ready=sources.ready();
+        ui.policy.received_status(source_ready);
+        const auto packet_change=printsphere::source_view_model.refresh(sources,id(pkt_status),id(pkt_filament),
+          id(page),id(ams_index),id(enable_controls).state,ui.view.download);
+        if(packet_change.clear_confirmation)id(confirm_stop)=0;
+        if(packet_change.repaint)id(dirty)=true;
+        if(source_ready!=id(source_ready_last)) {
+          ESP_LOGI("printsphere.sources","%s: raw sensor data %s",sources.profile_name(),source_ready?"ready":"waiting");
+          id(source_ready_last)=source_ready;id(dirty)=true;id(confirm_stop)=0;
+        }
+
+        const auto &v=id(pkt_status);
+        const bool ready=ui.policy.ready(now)&&v.size()==19;
+        const auto &flags=ui.classify_live(v,id(pkt_filament),ready,sources.operation_context());
+        const bool visible=!id(auto_sleeping)&&id(lcd_backlight).current_values.is_on();
+        const bool was_ceremony=ui.policy.active();
+        if(ui.policy.active()&&id(page)!=0)ui.policy.cancel(now);
+        ui.policy.tick(now,ready,flags.error,id(touching),visible,ui.ota);
+        if(ui.policy.consume_start()){
+          id(page)=0;id(confirm_stop)=0;id(dirty)=true;id(last_auto)=now;
+          id(last_touch_ms)=now; // keep automatic sleep/page alternation away from this event
+        }
+        // Loaded images also release immediately on page/profile exit. Do not
+        // wait for media_allowed(): a continuously moving home needle can keep
+        // that gate closed and otherwise pin an unused 32KiB image indefinitely.
+        const bool media_owned=id(image_page)!=-1;
+        const bool media_owner_invalid=media_owned&&(!visible||!printsphere::has_ha_client(id(ha_api))||ui.ota||
+          (id(page)==0&&!id(center_image).state)||
+          id(page)!=id(image_page)||id(image_profile)!=sources.profile_name());
+        const bool media_work_preempted=id(image_busy)&&(id(touching)||
+          ui.policy.active()||ui.policy.pending()||(flags.error&&id(page)!=8&&id(page)!=7));
+        if(media_owner_invalid||media_work_preempted){
+          id(thumb).release();id(image_busy)=false;id(image_ok)=false;id(image_page)=-1;
+          id(image_profile).clear();id(image_revision).clear();
+          id(image_last)=now;id(media_need_network)=false;id(media_reason)="Deferred for UI";id(dirty)=true;
+        }
+        auto &info=printsphere::info_carousel;
+        info.config.mask=(id(center_progress).state?1:0)|(id(center_image).state?2:0)|(id(center_remaining).state?4:0)|(id(center_temps).state?8:0);
+        info.config.automatic=id(center_rotate).state;
+        info.config.interval_ms=static_cast<uint32_t>(id(center_interval_seconds).state*1000.0f);
+        if(info.tick(now,ui.policy.active()||ui.policy.pending()||ui.policy.handoff_pending())&&id(page)==0)id(dirty)=true;
+        const bool urgent=flags.error!=id(previous_error)||(was_ceremony&&!ui.policy.active());
+        id(previous_error)=flags.error;
+        ui.service(*id(round_lcd),id(page),id(dirty),id(touching),visible,urgent,[&](printsphere::Snapshot &s){
+          s.linked=ui.policy.linked();s.ready=ui.policy.display_ready(ready,now);s.holding_live_data=ui.policy.hold_live_data();s.flags=s.ready?flags:printsphere::status::Flags{};
+          s.status=id(pkt_status);s.download=s.ready?sources.download_view():printsphere::DownloadView{};
+          s.info_item=static_cast<uint8_t>(printsphere::info_carousel.current());
+          s.image_generation=id(thumb).generation();s.image_ready=id(image_ok);s.image_loading=id(image_busy);
+          s.display_settings_tab=id(display_settings_tab);s.center_mask=printsphere::info_carousel.enabled_mask();
+          s.center_auto=id(center_rotate).state;s.center_seconds=static_cast<int>(id(center_interval_seconds).state);
+          s.page_seconds=static_cast<int>(id(page_interval_seconds).state);
+          s.selected_profile=static_cast<int>(sources.selected());
+          s.direct_lan=printsphere::printer_settings.profiles[sources.selected()].backend==2;
+          s.notice=id(notice);s.confirm_stop=id(confirm_stop);
+          s.ams_index=std::clamp(id(ams_index),0,3);s.media_profile=sources.profile_name();
+          if(id(page)==2){
+            std::vector<std::string> *packets[]={&s.ams1,&s.ams2,&s.ams3,&s.ams4};
+            *packets[s.ams_index]=sources.ams_packet(static_cast<size_t>(s.ams_index));
+          }
+          if(id(page)==6)s.external=sources.external_packet();
+          if(id(page)==9)s.errors=sources.errors_packet();
+          const auto slot=printsphere::sources.selected();
+          s.printer_name=printsphere::printer_settings.profiles[slot].name;
+          s.dual_nozzle=printsphere::printer_settings.profiles[slot].dual!=0;
+          if(id(page)==11)for(size_t p=0;p<printsphere::SETTINGS_PRINTERS;++p) {
+            s.printer_names[p]=printsphere::printer_settings.profiles[p].name;
+            s.printer_states[p]=printer_status_label(p);
+          }
+          s.picker_offset=id(picker_offset);
+          s.auto_dim=id(auto_dim).state;s.auto_pages=id(auto_pages).state;s.auto_off=id(auto_off).state;
+        });
+        id(shown_page)=ui.shown_page;
+        if(id(page)==8&&id(shown_page)==8&&!ui.busy()&&id(image_ok)&&!id(image_busy)&&
+            ui.view.image_ready&&ui.view.image_generation==id(thumb).generation()&&id(thumb).is_loaded())
+          {
+            static uint32_t prev_crc=0;
+            if(prev_crc!=id(thumb).frame_crc()){prev_crc=id(thumb).frame_crc();++id(camera_changed);}
+            ++id(camera_commits);
+            id(camera_info)=std::to_string(id(thumb).get_width())+"px "+std::to_string(millis()-id(image_last))+"ms wait "+std::to_string(id(thumb).wait_ms())+" rx "+std::to_string(id(thumb).rx_ms());
+            id(thumb).drop_camera_pixels();
+          }
+        id(last_frame_ms)=ui.last_work_us/1000;
+esp32:
+  board: esp32-c3-devkitm-1
+  variant: esp32c3
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+    version: 5.5.6
+    sdkconfig_options:
+      # Allocate TLS record buffers only while used. Keep the full inbound
+      # record limit and certificate verification for normal HTTPS servers.
+      CONFIG_MBEDTLS_DYNAMIC_BUFFER: y
+    advanced:
+      flash_chip: generic
+  cpu_frequency: 160MHz
+logger:
+  level: INFO
+api:
+  id: ha_api
+  encryption:
+    key: !secret 'printsphere_api_key'
+  reboot_timeout: 0s
+  homeassistant_states: true
+  on_client_connected:
+  - lambda: |-
+      if(std::string(client_info.c_str(),client_info.size()).compare(0,15,"Home Assistant ")==0) {
+        // A new authenticated HA session must publish its own current raw values.
+        // Logger connections never clear printer data or trigger the HA ceremony.
+        printsphere::sources.link(false);
+        if(!printsphere::sources.selected_linked()){printsphere::ui.reset_live_needle();printsphere::ui.policy.observe_link(false,millis());}
+        printsphere::focus.link(printsphere::sources.linked(),millis());
+        id(confirm_stop)=0; id(dirty)=true;
+        ESP_LOGI("printsphere.sources","HA connected; receiving raw printer sensors");
+      }
+  actions:
+  - action: configure_printer
+    description: Save one of ten printer profiles via encrypted API; access codes are never entity states.
+    supports_response: status
+    variables:
+      slot: int
+      enabled: bool
+      backend: int
+      name: string
+      prefix: string
+      dual: bool
+      ams: string
+      host: string
+      serial: string
+      access_code: string
+      keep_access_code: bool
+      ha_base_url: string
+      cover_entity: string
+      camera_entity: string
+      download_entity: string
+    then:
+    - lambda: |-
+        id(config_action_ok)=false;id(config_action_changed)=false;id(config_action_error).clear();
+        auto apply=[&](){
+          if(id(config_reboot_pending)){id(config_action_error)="Configuration restart pending";return;}
+          if(slot<1||slot>10||backend<0||backend>2){id(config_action_error)="Invalid slot or backend";return;}
+          const size_t p=static_cast<size_t>(slot-1);
+          auto draft=printsphere::draft_from_settings(printsphere::printer_settings);
+          if(keep_access_code&&backend==2&&(printsphere::settings_detail::lower(serial)!=printsphere::settings_detail::lower(draft.serial[p])||printsphere::settings_detail::lower(host)!=draft.host[p])){
+            id(config_action_error)="New printer requires its access code";return;
+          }
+          draft.ha_base_url=ha_base_url;draft.name[p]=name.empty()?"Printer "+std::to_string(slot):name;
+          draft.backend[p]=static_cast<uint8_t>(backend);draft.dual[p]=dual?1:0;
+          draft.prefix[p]=enabled?std::string(prefix):std::string();draft.ams[p]=ams;
+          draft.host[p]=enabled?std::string(host):std::string();draft.serial[p]=enabled?std::string(serial):std::string();
+          if(!enabled)draft.access_code[p].clear();else if(!keep_access_code)draft.access_code[p]=access_code;
+          draft.cover[p]=cover_entity;draft.camera[p]=camera_entity;draft.download[p]=download_entity;
+          auto storage=std::unique_ptr<printsphere::Settings>(new(std::nothrow) printsphere::Settings{});
+          if(!storage){id(config_action_error)="Settings allocation failed";return;}
+          if(!printsphere::make_settings(draft,*storage,id(config_action_error)))return;
+          const bool changed=!printsphere::settings_equal(*storage,printsphere::printer_settings);
+          if(changed){
+            if(!global_preferences->sync()){id(config_action_error)="Pending storage write failed";return;}
+            if(!printsphere::settings_preference.save(storage.get())||!global_preferences->sync()){
+              const bool restored=printsphere::settings_preference.save(&printsphere::printer_settings)&&global_preferences->sync();
+              id(config_action_error)=restored?"Save failed; previous configuration restored":"Save uncertain; retry before restart";return;
+            }
+          }
+          id(config_action_ok)=true;id(config_action_changed)=changed;
+          id(config_notice)=changed?"SAVED - restarting display":"Settings unchanged";
+          id(config_diag).publish_state(id(config_notice));
+          if(changed)id(config_reboot_pending)=true;
+        };
+        apply();
+        if(!id(config_action_ok)){id(config_notice)="CONFIG ERROR: "+id(config_action_error);id(config_diag).publish_state(id(config_notice));}
+    - api.respond:
+        success: !lambda 'return id(config_action_ok);'
+        error_message: !lambda 'return id(config_action_error);'
+    - if:
+        condition:
+          lambda: return id(config_action_ok) && id(config_action_changed);
+        then:
+        - script.execute: restart_after_config
+  - action: configure_origin
+    description: Save the HA media origin while preserving all printer profiles.
+    supports_response: status
+    variables:
+      ha_base_url: string
+    then:
+    - lambda: |-
+        id(config_action_ok)=false;id(config_action_changed)=false;id(config_action_error).clear();
+        auto apply=[&](){
+          if(id(config_reboot_pending)){id(config_action_error)="Configuration restart pending";return;}
+          auto draft=printsphere::draft_from_settings(printsphere::printer_settings);
+          draft.ha_base_url=ha_base_url;
+          auto storage=std::unique_ptr<printsphere::Settings>(new(std::nothrow) printsphere::Settings{});
+          if(!storage){id(config_action_error)="Settings allocation failed";return;}
+          if(!printsphere::make_settings(draft,*storage,id(config_action_error)))return;
+          const bool changed=!printsphere::settings_equal(*storage,printsphere::printer_settings);
+          if(changed){
+            if(!global_preferences->sync()){id(config_action_error)="Pending storage write failed";return;}
+            if(!printsphere::settings_preference.save(storage.get())||!global_preferences->sync()){
+              const bool restored=printsphere::settings_preference.save(&printsphere::printer_settings)&&global_preferences->sync();
+              id(config_action_error)=restored?"Save failed; previous configuration restored":"Save uncertain; retry before restart";return;
+            }
+          }
+          id(config_action_ok)=true;id(config_action_changed)=changed;
+          id(config_notice)=changed?"SAVED - restarting display":"Settings unchanged";
+          id(config_diag).publish_state(id(config_notice));
+          if(changed)id(config_reboot_pending)=true;
+        };
+        apply();
+        if(!id(config_action_ok)){id(config_notice)="CONFIG ERROR: "+id(config_action_error);id(config_diag).publish_state(id(config_notice));}
+    - api.respond:
+        success: !lambda 'return id(config_action_ok);'
+        error_message: !lambda 'return id(config_action_error);'
+    - if:
+        condition:
+          lambda: return id(config_action_ok) && id(config_action_changed);
+        then:
+        - script.execute: restart_after_config
+  - action: configure_display
+    description: Set center items and both rotation intervals; never changes printer motion.
+    supports_response: status
+    variables:
+      center_auto: bool
+      items_mask: int
+      center_seconds: int
+      page_auto: bool
+      page_seconds: int
+    then:
+    - lambda: |-
+        id(config_action_ok)=false;id(config_action_error).clear();
+        if(items_mask<1||items_mask>15||center_seconds<3||center_seconds>60||page_seconds<5||page_seconds>120){id(config_action_error)="Invalid display interval or items";return;}
+        auto change_switch=[](auto *sw,bool value){if(value)sw->turn_on();else sw->turn_off();};
+        change_switch(id(center_rotate),center_auto);change_switch(id(auto_pages),page_auto);
+        change_switch(id(center_progress),(items_mask&1)!=0);change_switch(id(center_image),(items_mask&2)!=0);
+        change_switch(id(center_remaining),(items_mask&4)!=0);change_switch(id(center_temps),(items_mask&8)!=0);
+        {auto c=id(center_interval_seconds).make_call();c.set_value(center_seconds);c.perform();}
+        {auto c=id(page_interval_seconds).make_call();c.set_value(page_seconds);c.perform();}
+        if(!global_preferences->sync()){id(config_action_error)="Display preference save failed";return;}
+        id(last_auto)=millis();id(dirty)=true;id(config_action_ok)=true;
+    - api.respond:
+        success: !lambda 'return id(config_action_ok);'
+        error_message: !lambda 'return id(config_action_error);'
+  - action: configure_downloads
+    description: Save optional printer file-download sensor bindings; apply with configure_printers or Apply Printer Settings.
+    supports_response: status
+    variables:
+      prefix_1: string
+      entity_1: string
+      prefix_2: string
+      entity_2: string
+      prefix_3: string
+      entity_3: string
+    then:
+    - lambda: |
+        auto apply=[&](){
+          id(config_action_ok)=false;id(config_action_error).clear();
+          if(id(config_reboot_pending)){id(config_action_error)="A configuration restart is already pending";return;}
+          const std::array<std::string,3> prefixes={prefix_1,prefix_2,prefix_3};
+          const std::array<std::string,3> entities={entity_1,entity_2,entity_3};
+          printsphere::DownloadBindings candidate{};
+          if(!printsphere::make_download_bindings(prefixes,entities,candidate,id(config_action_error)))return;
+          if(!printsphere::download_bindings_equal(candidate,printsphere::saved_download_bindings)){
+            if(!global_preferences->sync()){
+              id(config_action_error)="Pending preference write failed; download bindings unchanged";return;
+            }
+            if(!printsphere::download_preference.save(&candidate)){
+              id(config_action_error)="Download bindings could not be queued";return;
+            }
+            if(!global_preferences->sync()){
+              const bool restored=printsphere::download_preference.save(&printsphere::saved_download_bindings)&&global_preferences->sync();
+              id(config_action_error)=restored?"Download binding save failed; previous settings restored":"Download save state uncertain; retry before restart";
+              return;
+            }
+            printsphere::saved_download_bindings=candidate;
+          }
+          printsphere::download_bindings_pending=!printsphere::download_bindings_equal(candidate,printsphere::download_bindings);
+          id(config_action_ok)=true;
+          id(config_notice)=printsphere::download_bindings_pending?"Download bindings saved; apply printer settings":"Download bindings unchanged";
+          id(config_diag).publish_state(id(config_notice));
+        };
+        apply();
+        if(!id(config_action_ok)){
+          id(config_notice)="DOWNLOAD CONFIG ERROR: "+id(config_action_error);
+          id(config_diag).publish_state(id(config_notice));
+        }
+    - api.respond:
+        success: !lambda 'return id(config_action_ok);'
+        error_message: !lambda 'return id(config_action_error);'
+  - action: configure_printers
+    description: Apply HA device-picker printer bindings; restarts display after saving.
+    supports_response: status
+    variables:
+      prefix_1: string
+      name_1: string
+      backend_1: int
+      dual_1: bool
+      prefix_2: string
+      name_2: string
+      backend_2: int
+      dual_2: bool
+      prefix_3: string
+      name_3: string
+      backend_3: int
+      dual_3: bool
+    then:
+    - lambda: |
+        auto apply=[&](){
+        id(config_action_ok)=false;id(config_action_changed)=false;id(config_action_error).clear();
+        if(id(config_reboot_pending)){id(config_action_error)="A configuration restart is already pending";return;}
+        if(backend_1<0||backend_1>1||backend_2<0||backend_2>1||backend_3<0||backend_3>1){id(config_action_error)="Invalid printer backend";return;}
+        auto draft=printsphere::draft_from_settings(printsphere::printer_settings);
+        const std::array<std::string,3> prefixes={prefix_1,prefix_2,prefix_3};
+        const std::array<std::string,3> names={name_1,name_2,name_3};
+        const std::array<uint8_t,3> backends={static_cast<uint8_t>(backend_1),static_cast<uint8_t>(backend_2),static_cast<uint8_t>(backend_3)};
+        const std::array<uint8_t,3> dual={static_cast<uint8_t>(dual_1),static_cast<uint8_t>(dual_2),static_cast<uint8_t>(dual_3)};
+        for(size_t p=0;p<3;++p){
+          std::string prefix;
+          if(!printsphere::normalize_printer_prefix(prefixes[p],prefix,id(config_action_error)))return;
+          if(prefix!=draft.prefix[p]||backends[p]!=draft.backend[p])draft.ams[p]=backends[p]?"none":"AUTO";
+          draft.prefix[p]=prefix;draft.name[p]=names[p].empty()?"Printer "+std::to_string(p+1):names[p];
+          draft.backend[p]=backends[p];draft.dual[p]=dual[p];
+        }
+        auto candidate_storage=std::unique_ptr<printsphere::Settings>(new(std::nothrow) printsphere::Settings{});
+        if(!candidate_storage){id(config_notice)="Settings allocation failed";return;}
+        auto &candidate=*candidate_storage;
+        if(!printsphere::make_settings(draft,candidate,id(config_action_error)))return;
+        const bool changed=!printsphere::settings_equal(candidate,printsphere::printer_settings)||printsphere::download_bindings_pending;
+        if(changed){
+        if(!global_preferences->sync()){
+          id(config_action_error)="Pending preference write failed; printer configuration unchanged";return;
+        }
+        if(!printsphere::settings_preference.save(&candidate)){
+          id(config_action_error)="Settings could not be queued for saving";return;
+        }
+        if(!global_preferences->sync()){
+          const bool restored=printsphere::settings_preference.save(&printsphere::printer_settings)&&global_preferences->sync();
+          id(config_action_error)=restored?"Save failed; previous applied settings restored":"Save state uncertain; check storage and retry before restart";
+          return;
+        }
+        }
+        {auto c=id(cfg_p1_prefix).make_call();c.set_value(candidate.profiles[0].prefix);c.perform();}
+        {auto c=id(cfg_p1_name).make_call();c.set_value(candidate.profiles[0].name);c.perform();}
+        {auto c=id(cfg_p1_ams).make_call();c.set_value(candidate.profiles[0].ams_prefixes);c.perform();}
+        {auto c=id(cfg_p1_kind).make_call();c.set_option(candidate.profiles[0].dual?"Dual nozzle":"Single nozzle");c.perform();}
+        {auto c=id(cfg_p1_backend).make_call();c.set_option(candidate.profiles[0].backend==2?"Bambu LAN":candidate.profiles[0].backend==1?"Klipper / Moonraker":"Bambu Lab");c.perform();}
+        {auto c=id(cfg_p2_prefix).make_call();c.set_value(candidate.profiles[1].prefix);c.perform();}
+        {auto c=id(cfg_p2_name).make_call();c.set_value(candidate.profiles[1].name);c.perform();}
+        {auto c=id(cfg_p2_ams).make_call();c.set_value(candidate.profiles[1].ams_prefixes);c.perform();}
+        {auto c=id(cfg_p2_kind).make_call();c.set_option(candidate.profiles[1].dual?"Dual nozzle":"Single nozzle");c.perform();}
+        {auto c=id(cfg_p2_backend).make_call();c.set_option(candidate.profiles[1].backend==2?"Bambu LAN":candidate.profiles[1].backend==1?"Klipper / Moonraker":"Bambu Lab");c.perform();}
+        {auto c=id(cfg_p3_prefix).make_call();c.set_value(candidate.profiles[2].prefix);c.perform();}
+        {auto c=id(cfg_p3_name).make_call();c.set_value(candidate.profiles[2].name);c.perform();}
+        {auto c=id(cfg_p3_ams).make_call();c.set_value(candidate.profiles[2].ams_prefixes);c.perform();}
+        {auto c=id(cfg_p3_kind).make_call();c.set_option(candidate.profiles[2].dual?"Dual nozzle":"Single nozzle");c.perform();}
+        {auto c=id(cfg_p3_backend).make_call();c.set_option(candidate.profiles[2].backend==2?"Bambu LAN":candidate.profiles[2].backend==1?"Klipper / Moonraker":"Bambu Lab");c.perform();}
+        global_preferences->sync();
+        id(config_action_ok)=true;id(config_action_changed)=changed;
+        id(config_notice)=changed?"SAVED - restarting display":"Applied settings unchanged";
+        id(config_diag).publish_state(id(config_notice));
+        if(changed)id(config_reboot_pending)=true;
+        };
+        apply();
+        if(!id(config_action_ok)){
+          id(config_notice)="CONFIG APPLY ERROR: "+id(config_action_error);
+          id(config_diag).publish_state(id(config_notice));
+        }
+    - api.respond:
+        success: !lambda 'return id(config_action_ok);'
+        error_message: !lambda 'return id(config_action_error);'
+    - if:
+        condition:
+          lambda: return id(config_action_ok)&&id(config_action_changed);
+        then:
+        - script.execute: restart_after_config
+ota:
+- platform: esphome
+  password: !secret 'printsphere_ota_password'
+  on_begin:
+  - lambda: |-
+      printsphere::ui.ota=true;id(media_need_network)=false;id(media_acquire_started)=0;
+      id(thumb).release();id(image_busy)=false;id(image_ok)=false;id(image_page)=-1;
+  on_error:
+  - lambda: printsphere::ui.ota=false; printsphere::ui.force_refresh(); id(dirty)=true;
+wifi:
+  # Credentials come from the root entry YAML, which reads common Wi-Fi secrets.
+  # API/OTA !secret values above resolve beside this file instead.
+  reboot_timeout: 0s
+  power_save_mode: none
+spi:
+  clk_pin: GPIO6
+  mosi_pin: GPIO7
+i2c:
+  sda: GPIO4
+  scl: GPIO5
+  scan: true
+  frequency: 100kHz
+output:
+- platform: ledc
+  pin: GPIO3
+  id: lcd_pwm
+  frequency: 2000Hz
+light:
+- platform: monochromatic
+  output: lcd_pwm
+  id: lcd_backlight
+  name: Display Backlight
+  restore_mode: ALWAYS_ON
+  default_transition_length: 0s
+font:
+- file: printsphere/fonts/Roboto-Regular.ttf
+  id: f_small
+  size: 14
+  bpp: 4
+  glyphsets: []
+  glyphs:
+  - ' !"#$%&''()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
+- file: printsphere/fonts/Roboto-Regular.ttf
+  id: f_medium
+  size: 18
+  bpp: 4
+  glyphsets: []
+  glyphs:
+  - ' !"#$%&''()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
+- file: printsphere/fonts/RobotoCondensed-Bold.ttf
+  id: f_large
+  size: 38
+  bpp: 4
+  glyphsets: []
+  glyphs:
+  - '%-0123456789'
+- file: printsphere/fonts/Roboto-Regular.ttf
+  id: f_tiny
+  size: 12
+  bpp: 4
+  glyphsets: []
+  glyphs:
+  - ' !%()-./0123456789:<>?ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+- file: printsphere/fonts/Roboto-Regular.ttf
+  id: f_time
+  size: 18
+  bpp: 4
+  glyphsets: []
+  glyphs:
+  - ' -0123456789hmFINSHED'
+globals:
+- id: media_acquire_started
+  type: uint32_t
+  initial_value: '0'
+- id: media_retry_at
+  type: uint32_t
+  initial_value: '0'
+- id: media_retry_active
+  type: bool
+  initial_value: 'false'
+- id: media_native
+  type: bool
+  initial_value: 'false'
+- id: camera_changed
+  type: uint32_t
+  initial_value: "0"
+- id: camera_info
+  type: std::string
+- id: camera_commits
+  type: uint32_t
+  initial_value: "0"
+- id: media_need_network
+  type: bool
+  initial_value: 'false'
+- id: display_settings_tab
+  type: int
+  initial_value: '0'
+- id: picker_return_page
+  type: int
+  initial_value: "0"
+- id: picker_offset
+  type: int
+  initial_value: '0'
+- id: page
+  type: int
+  restore_value: false
+  initial_value: '0'
+- id: dirty
+  type: bool
+  restore_value: false
+  initial_value: 'true'
+- id: last_touch_ms
+  type: uint32_t
+  restore_value: false
+  initial_value: '0'
+- id: last_auto
+  type: uint32_t
+  restore_value: false
+  initial_value: '0'
+- id: last_draw
+  type: uint32_t
+  restore_value: false
+  initial_value: '0'
+- id: touching
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: tx0
+  type: int
+  restore_value: false
+  initial_value: '0'
+- id: ty0
+  type: int
+  restore_value: false
+  initial_value: '0'
+- id: tx
+  type: int
+  restore_value: false
+  initial_value: '0'
+- id: ty
+  type: int
+  restore_value: false
+  initial_value: '0'
+- id: wake_only
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: dimmed
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: auto_sleeping
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: confirm_stop
+  type: uint32_t
+  restore_value: false
+  initial_value: '0'
+- id: command
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: command_profile
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: notice
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: notice_at
+  type: uint32_t
+  restore_value: false
+  initial_value: '0'
+- id: refresh_ms
+  type: uint32_t
+  restore_value: false
+  initial_value: '0'
+- id: pkt_status
+  type: std::vector<std::string>
+  restore_value: false
+  initial_value: std::vector<std::string>{}
+- id: image_ok
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: image_busy
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: image_page
+  type: int
+  restore_value: false
+  initial_value: '-1'
+- id: image_profile
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: image_last
+  type: uint32_t
+  restore_value: false
+  initial_value: '0'
+- id: media_profile
+  type: std::string
+  restore_value: false
+  initial_value: '"H2C"'
+- id: media_url
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: media_revision
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: image_revision
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: media_reason
+  type: std::string
+  restore_value: false
+  initial_value: '"Select image page"'
+- id: press_page
+  type: int
+  restore_value: false
+  initial_value: '0'
+- id: press_profile
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: press_rendered
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: press_ms
+  type: uint32_t
+  restore_value: false
+  initial_value: '0'
+- id: touch_moved
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: bezel_active
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: bezel_turned
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: ams_index
+  type: int
+  restore_value: false
+  initial_value: '0'
+- id: shown_page
+  type: int
+  restore_value: false
+  initial_value: '-1'
+- id: last_frame_ms
+  type: uint32_t
+  restore_value: false
+  initial_value: '0'
+- id: pkt_filament
+  type: std::vector<std::string>
+  restore_value: false
+  initial_value: std::vector<std::string>{}
+- id: previous_error
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: source_ready_last
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: command_entity
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: bindings_ok
+  type: bool
+  restore_value: false
+  initial_value: 'true'
+- id: binding_count
+  type: unsigned
+  restore_value: false
+  initial_value: '0'
+- id: focus_initialized
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: focus_automatic_change
+  type: bool
+  restore_value: false
+  initial_value: 'false'
+- id: focus_last_reason
+  type: std::string
+  restore_value: false
+  initial_value: '"Waiting for printer events"'
+- id: config_notice
+  type: std::string
+  restore_value: false
+  initial_value: '""'
+- id: config_migrate_pending
+  type: bool
+  initial_value: 'false'
+- id: config_action_ok
+  type: bool
+  initial_value: 'false'
+- id: config_action_changed
+  type: bool
+  initial_value: 'false'
+- id: config_reboot_pending
+  type: bool
+  initial_value: 'false'
+- id: config_action_error
+  type: std::string
+  initial_value: '""'
+text_sensor:
+- platform: template
+  name: Bambu LAN Link
+  entity_category: diagnostic
+  update_interval: 5s
+  lambda: |-
+    auto &s=printsphere::sources;
+    using F=printsphere::DirectSources::Field;
+    std::string line=id(bambu_lan).status(s.selected());
+    return line+" / "+s.value(F::STATUS)+" / "+s.value(F::STAGE)+(s.h2c_notice(s.selected())?" / NOTICE ":" / HMS ")+s.value(F::HMS)+" "+s.value(F::HMS_CODE_1)+" "+s.value(F::HMS_CODE_2)+" / PE "+s.value(F::PRINT_ERROR)+" "+s.value(F::PRINT_ERROR_CODE);
+- platform: template
+  name: HA Image Link
+  id: media_diag
+  entity_category: diagnostic
+  update_interval: 5s
+  lambda: |-
+    if(id(page)!=8)return id(media_reason);
+    if(id(image_page)!=8||id(image_profile)!=printsphere::sources.profile_name())return std::string("Camera waiting");
+    return std::string(printsphere::sources.profile_name())+" / "+id(media_reason)+" / "+id(camera_info)+" / LCD #"+std::to_string(id(camera_commits))+" new "+std::to_string(id(camera_changed));
+- platform: template
+  name: HA Data Link
+  id: ps_link_diag
+  entity_category: diagnostic
+  update_interval: 5s
+  lambda: |-
+    auto &s=printsphere::sources;
+    const auto &p=printsphere::printer_settings.profiles[s.selected()];
+    const std::string label=p.name;
+    if(p.backend==2){
+      if(!s.ready())return std::string("LAN - ")+id(bambu_lan).status(s.selected());
+      return std::string(s.online()?"LAN READY - ":"LAN PARTIAL - ")+label;
+    }
+    if(!printsphere::has_ha_client(id(ha_api)))return std::string("HA API DISCONNECTED");
+    if(!id(bindings_ok))return std::string("CONFIGURATION ERROR");
+    if(!s.ready())return std::string("WAIT RAW - ")+label;
+    if(s.status_unavailable())return std::string("PRINTER OFFLINE - ")+label;
+    return std::string(s.online()?"HA RAW READY - ":"HA RAW PARTIAL - ")+label;
+- platform: template
+  name: Print File Download Link
+  entity_category: diagnostic
+  update_interval: 5s
+  lambda: |-
+    using D=printsphere::DownloadSample;
+    auto &s=printsphere::sources;
+    const auto &profile=printsphere::printer_settings.profiles[s.selected()];
+    if(profile.backend==1)return std::string("Moonraker: no native file-transfer progress");
+    if(!s.linked())return std::string("API DISCONNECTED");
+    const auto sample=printsphere::parse_download(s.value(printsphere::DirectSources::Field::DOWNLOAD));
+    const auto view=s.download_view();
+    if(sample.phase==D::Phase::INVALID)return std::string("Install PrintSphere Download / check sensor binding");
+    if(sample.phase==D::Phase::UNAVAILABLE)return std::string("Download source unavailable or unsupported");
+    if(view.preparing)return view.percent>=0?std::string("PRINTER FILE: ")+std::to_string(view.percent)+"%":std::string("FILE PREP - percentage not reported yet");
+    return std::string("READY - no printer file download");
+- platform: template
+  name: Auto Follow Last Event
+  entity_category: diagnostic
+  update_interval: 2s
+  lambda: return id(focus_last_reason);
+- platform: template
+  name: Active Printer
+  entity_category: diagnostic
+  update_interval: 2s
+  lambda: return std::string(printsphere::printer_settings.profiles[printsphere::sources.selected()].name);
+- platform: template
+  name: Printer Configuration
+  id: config_diag
+  entity_category: diagnostic
+  update_interval: 5s
+  lambda: |-
+    if(!id(config_notice).empty())return id(config_notice);
+    if(!id(bindings_ok))return std::string("HA binding allocation failed");
+    const auto &s=printsphere::printer_settings;
+    bool pending=id(cfg_ha_url).state!=s.ha_base_url;
+    pending=pending||id(cfg_p1_prefix).state!=s.profiles[0].prefix||id(cfg_p1_name).state!=s.profiles[0].name||id(cfg_p1_ams).state!=s.profiles[0].ams_prefixes;
+    pending=pending||id(cfg_p2_prefix).state!=s.profiles[1].prefix||id(cfg_p2_name).state!=s.profiles[1].name||id(cfg_p2_ams).state!=s.profiles[1].ams_prefixes;
+    pending=pending||id(cfg_p3_prefix).state!=s.profiles[2].prefix||id(cfg_p3_name).state!=s.profiles[2].name||id(cfg_p3_ams).state!=s.profiles[2].ams_prefixes;
+    if(pending)return std::string("PENDING - legacy editor changes not applied");
+    size_t count=0,direct=0;for(const auto &p:s.profiles)if(printsphere::profile_enabled(p)){++count;if(p.backend==2)++direct;}
+    return std::string("APPLIED - ")+std::to_string(count)+"/10 profiles, "+std::to_string(direct)+" LAN";
+
+- platform: template
+  name: Auto Follow Status
+  entity_category: diagnostic
+  update_interval: 1s
+  lambda: |-
+    if(!id(auto_follow).state)return std::string("OFF - manual selection");
+    if(printsphere::focus.manual_active(millis()))return std::string("MANUAL HOLD - ")+std::to_string((printsphere::focus.manual_remaining(millis())+999)/1000)+"s";
+    if(printsphere::ui.policy.hold_live_data())return std::string("CEREMONY - waiting to show data");
+    size_t enabled=0;for(const auto &p:printsphere::printer_settings.profiles)if(printsphere::profile_enabled(p))++enabled;
+    return std::string("AUTO - listening to ")+std::to_string(enabled)+" printers";
+debug:
+  update_interval: 15s
+sensor:
+- platform: template
+  name: Bambu LAN Data Age
+  entity_category: diagnostic
+  unit_of_measurement: s
+  accuracy_decimals: 0
+  update_interval: 5s
+  lambda: |-
+    const auto p=printsphere::sources.selected();
+    return printsphere::printer_settings.profiles[p].backend==2&&id(bambu_lan).linked(p)?static_cast<float>(id(bambu_lan).age_ms(p))/1000.0f:NAN;
+- platform: debug
+  free:
+    name: Free Heap
+    id: heap_free
+  block:
+    name: Largest Heap Block
+    id: heap_block
+  loop_time:
+    name: Loop Time
+- platform: wifi_signal
+  name: WiFi RSSI
+  id: rssi
+  update_interval: 30s
+- platform: template
+  name: UI Slice Render Time
+  id: frame_render_time
+  entity_category: diagnostic
+  unit_of_measurement: ms
+  accuracy_decimals: 0
+  update_interval: 15s
+  lambda: return (float)id(last_frame_ms);
+- platform: template
+  name: Last Ceremony FPS
+  entity_category: diagnostic
+  unit_of_measurement: fps
+  accuracy_decimals: 1
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.animation_fps();
+- platform: template
+  name: Animation FPS Limit
+  entity_category: diagnostic
+  unit_of_measurement: fps
+  accuracy_decimals: 1
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.animation_target_fps();
+- platform: template
+  name: Skipped Animation Frames
+  entity_category: diagnostic
+  unit_of_measurement: frames
+  accuracy_decimals: 0
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.skipped_frames();
+- platform: template
+  name: UI Scene Time
+  entity_category: diagnostic
+  unit_of_measurement: ms
+  accuracy_decimals: 0
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.last_scene_ms;
+- platform: template
+  name: UI Worst Slice Time
+  entity_category: diagnostic
+  unit_of_measurement: ms
+  accuracy_decimals: 1
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.worst_work_us/1000.0f;
+- platform: template
+  name: UI Strip Rows
+  entity_category: diagnostic
+  unit_of_measurement: rows
+  accuracy_decimals: 0
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.strip_rows();
+- platform: template
+  name: UI Service Time
+  entity_category: diagnostic
+  unit_of_measurement: ms
+  accuracy_decimals: 1
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.last_service_us/1000.0f;
+- platform: template
+  name: UI Worst Service Time
+  entity_category: diagnostic
+  unit_of_measurement: ms
+  accuracy_decimals: 1
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.worst_service_us/1000.0f;
+- platform: template
+  name: Needle Frame Time
+  entity_category: diagnostic
+  unit_of_measurement: ms
+  accuracy_decimals: 1
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.last_animation_us/1000.0f;
+- platform: template
+  name: UI Completed Scenes
+  entity_category: diagnostic
+  accuracy_decimals: 0
+  update_interval: 15s
+  lambda: return (float)printsphere::ui.completed_scenes;
+- platform: template
+  name: Last Live Needle FPS
+  entity_category: diagnostic
+  unit_of_measurement: fps
+  accuracy_decimals: 1
+  update_interval: 5s
+  lambda: return printsphere::ui.live_animation_fps();
+- platform: template
+  name: Live Needle Frame Time
+  entity_category: diagnostic
+  unit_of_measurement: ms
+  accuracy_decimals: 1
+  update_interval: 5s
+  lambda: return static_cast<float>(printsphere::ui.last_live_animation_us)/1000.0f;
+- platform: template
+  name: Effect Render Time
+  entity_category: diagnostic
+  unit_of_measurement: ms
+  accuracy_decimals: 1
+  update_interval: 5s
+  lambda: return static_cast<float>(printsphere::ui.last_effect_render_us)/1000.0f;
+- platform: template
+  name: Effect Transfer Time
+  entity_category: diagnostic
+  unit_of_measurement: ms
+  accuracy_decimals: 1
+  update_interval: 5s
+  lambda: return static_cast<float>(printsphere::ui.last_effect_transfer_us)/1000.0f;
+- platform: template
+  name: Effect Frame Pixels
+  entity_category: diagnostic
+  unit_of_measurement: px
+  accuracy_decimals: 0
+  update_interval: 5s
+  lambda: return static_cast<float>(printsphere::ui.last_effect_pixels);
+switch:
+- platform: template
+  id: center_rotate
+  name: Center Information Auto Rotate
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_ON
+  on_turn_on:
+  - lambda: id(dirty)=true;
+  on_turn_off:
+  - lambda: id(dirty)=true;
+- platform: template
+  id: center_progress
+  name: Center Show Progress
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_ON
+  on_turn_on:
+  - lambda: id(dirty)=true;
+  on_turn_off:
+  - lambda: id(dirty)=true;
+- platform: template
+  id: center_image
+  name: Center Show Thumbnail
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_ON
+  on_turn_on:
+  - lambda: id(dirty)=true;
+  on_turn_off:
+  - lambda: id(dirty)=true;
+- platform: template
+  id: center_remaining
+  name: Center Show Remaining Time
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_ON
+  on_turn_on:
+  - lambda: id(dirty)=true;
+  on_turn_off:
+  - lambda: id(dirty)=true;
+- platform: template
+  id: center_temps
+  name: Center Show Temperatures
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_ON
+  on_turn_on:
+  - lambda: id(dirty)=true;
+  on_turn_off:
+  - lambda: id(dirty)=true;
+- platform: template
+  id: enable_controls
+  name: Enable Printer Controls
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_OFF
+  on_turn_on:
+  - lambda: id(dirty)=true;
+  on_turn_off:
+  - lambda: |-
+      id(confirm_stop)=0;
+      id(command).clear();
+      id(command_profile).clear();
+      id(command_entity).clear();
+      id(dirty)=true;
+- platform: template
+  name: Auto Alternate Pages
+  id: auto_pages
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_OFF
+  on_turn_on:
+  - lambda: id(dirty)=true;
+  on_turn_off:
+  - lambda: id(dirty)=true;
+- platform: template
+  name: Auto Dim
+  id: auto_dim
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_OFF
+  on_turn_on:
+  - lambda: id(dirty)=true;
+  on_turn_off:
+  - lambda: id(dirty)=true;
+- platform: template
+  name: Auto Screen Off
+  id: auto_off
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_OFF
+  on_turn_on:
+  - lambda: id(dirty)=true;
+  on_turn_off:
+  - lambda: id(dirty)=true;
+- platform: template
+  id: auto_follow
+  name: Auto Follow Printers
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_ON
+- platform: template
+  id: wake_on_event
+  name: Wake on Printer Event
+  entity_category: config
+  optimistic: true
+  restore_mode: RESTORE_DEFAULT_ON
+number:
+- platform: template
+  id: center_interval_seconds
+  name: Center Information Interval
+  entity_category: config
+  unit_of_measurement: s
+  min_value: 3
+  max_value: 60
+  step: 1
+  initial_value: 5
+  optimistic: true
+  restore_value: true
+  mode: box
+  on_value:
+  - lambda: id(last_auto)=millis();id(dirty)=true;
+- platform: template
+  id: page_interval_seconds
+  name: Page Auto Rotate Interval
+  entity_category: config
+  unit_of_measurement: s
+  min_value: 5
+  max_value: 120
+  step: 1
+  initial_value: 12
+  optimistic: true
+  restore_value: true
+  mode: box
+  on_value:
+  - lambda: id(last_auto)=millis();id(dirty)=true;
+- platform: template
+  id: normal_brightness
+  name: Normal Brightness
+  min_value: 10
+  max_value: 100
+  step: 5
+  initial_value: 100
+  optimistic: true
+  restore_value: true
+  set_action:
+  - lambda: if (!id(dimmed) && !id(auto_sleeping)) { auto c=id(lcd_backlight).turn_on(); c.set_brightness(x/100.0f); c.perform(); }
+- platform: template
+  id: dim_seconds
+  name: Dim Timeout Seconds
+  min_value: 15
+  max_value: 300
+  step: 15
+  initial_value: 60
+  optimistic: true
+  restore_value: true
+- platform: template
+  id: focus_hold_seconds
+  name: Manual Focus Hold Seconds
+  entity_category: config
+  unit_of_measurement: s
+  min_value: 0
+  max_value: 600
+  step: 1
+  initial_value: 3
+  optimistic: true
+  restore_value: true
+- platform: template
+  id: focus_dwell_seconds
+  name: Auto Focus Dwell Seconds
+  entity_category: config
+  unit_of_measurement: s
+  min_value: 5
+  max_value: 60
+  step: 1
+  initial_value: 5
+  optimistic: true
+  restore_value: true
+- platform: template
+  id: needle_smooth_time
+  name: Needle Smoothing Time
+  entity_category: config
+  unit_of_measurement: ms
+  min_value: 100
+  max_value: 2000
+  step: 50
+  initial_value: 1500
+  optimistic: true
+  restore_value: true
+  icon: mdi:speedometer
+script:
+- id: navigate
+  parameters:
+    delta: int
+  mode: restart
+  then:
+  - lambda: |-
+      printsphere::ui.policy.cancel(millis());
+      printsphere::focus.manual(millis());
+      static const int8_t sections[]={0,1,2,6,7,9,10,11,12};
+          constexpr int n=sizeof(sections)/sizeof(sections[0]);
+          int i=0;for(int j=0;j<n;j++) if(sections[j]==(id(page)==8?7:id(page)))i=j;
+          i=((i+delta)%n+n)%n;
+          id(page)=sections[i]; id(confirm_stop)=0; id(dirty)=true; id(last_auto)=millis();
+- id: send_cmd
+  mode: single
+  then:
+  - lambda: |-
+      id(command_entity).clear();
+      // Resolve only to a configured entity for the selected printer.
+      if(id(enable_controls).state &&
+         id(command_profile)==printsphere::sources.profile_name() &&
+         printsphere::sources.can_command(id(command)))
+        id(command_entity)=printsphere::sources.command_target(id(command));
+  - if:
+      condition:
+        lambda: return !id(command_entity).empty();
+      then:
+      - if:
+          condition:
+            lambda: return id(command)=="light";
+          then:
+          - homeassistant.action:
+              action: homeassistant.toggle
+              data:
+                entity_id: !lambda 'return id(command_entity);'
+              on_success:
+              - lambda: id(notice)="Request sent"; id(notice_at)=millis(); id(dirty)=true;
+              on_error:
+              - lambda: id(notice)="HA action failed"; id(notice_at)=millis(); id(dirty)=true;
+          else:
+          - homeassistant.action:
+              action: button.press
+              data:
+                entity_id: !lambda 'return id(command_entity);'
+              on_success:
+              - lambda: id(notice)="Request sent"; id(notice_at)=millis(); id(dirty)=true;
+              on_error:
+              - lambda: id(notice)="HA action failed"; id(notice_at)=millis(); id(dirty)=true;
+      else:
+      - lambda: id(notice)="Control unavailable"; id(notice_at)=millis(); id(dirty)=true;
+- id: cycle_printer
+  parameters:
+    delta: int
+  mode: restart
+  then:
+  - lambda: |-
+      printsphere::focus.manual(millis());
+      printsphere::ui.policy.cancel(millis());
+      const int current=static_cast<int>(printsphere::sources.selected());
+      static constexpr const char *options[]={"Printer 1","Printer 2","Printer 3","Printer 4","Printer 5","Printer 6","Printer 7","Printer 8","Printer 9","Printer 10"};
+      for(int i=1;i<=10;++i) {
+        const int next=(current+(delta<0?-i:i)+20)%10;
+        if(!printsphere::profile_enabled(printsphere::printer_settings.profiles[next]))continue;
+        if(next==current) {id(notice)="Only one printer set";id(notice_at)=millis();return;}
+        auto c=id(selected_printer).make_call();c.set_option(options[next]);c.perform();
+        if(id(page)!=7&&id(page)!=8){id(page)=0;}id(confirm_stop)=0;id(dirty)=true;id(last_auto)=millis();return;
+      }
+      id(notice)="Configure printers in HA";id(notice_at)=millis();id(dirty)=true;
+- id: open_printer_picker
+  mode: restart
+  then:
+  - lambda: |-
+      printsphere::focus.manual(millis());
+      printsphere::ui.policy.cancel(millis());
+      id(picker_return_page)=id(page)==7||id(page)==8?id(page):0;
+      id(picker_offset)=static_cast<int>(printsphere::sources.selected()/3)*3;id(page)=id(page)==11?0:11;id(confirm_stop)=0;id(dirty)=true;id(last_auto)=millis();
+      printsphere::ui.force_refresh();
+- id: restart_after_config
+  mode: single
+  then:
+  - delay: 1s
+  - lambda: App.safe_reboot();
+button:
+- platform: template
+  id: next_page
+  name: Next Display Page
+  on_press:
+  - script.execute:
+      id: navigate
+      delta: 1
+- platform: template
+  name: Previous Display Page
+  on_press:
+  - script.execute:
+      id: navigate
+      delta: -1
+- platform: template
+  name: Camera Page
+  on_press:
+  - lambda: |-
+      printsphere::ui.policy.cancel(millis());
+      printsphere::focus.manual(millis());
+      id(page)=8; id(dirty)=true; id(confirm_stop)=0;
+      id(media_retry_active)=false;
+      id(auto_sleeping)=false;
+      auto light=id(lcd_backlight).turn_on();
+      light.set_brightness(id(normal_brightness).state/100.0f);light.perform();
+- platform: template
+  name: Home Page
+  on_press:
+  - lambda: printsphere::ui.policy.cancel(millis()); printsphere::focus.manual(millis()); id(page)=0; id(dirty)=true; id(confirm_stop)=0;
+- platform: template
+  name: Apply Printer Settings
+  entity_category: config
+  icon: mdi:content-save-check
+  on_press:
+  - lambda: |-
+      if(id(config_reboot_pending))return;
+      auto draft=printsphere::draft_from_settings(printsphere::printer_settings);
+      draft.ha_base_url=id(cfg_ha_url).state;
+      draft.prefix[0]=id(cfg_p1_prefix).state;
+      draft.name[0]=id(cfg_p1_name).state;
+      draft.ams[0]=id(cfg_p1_ams).state;
+      draft.dual[0]=id(cfg_p1_kind).current_option()=="Dual nozzle"?1:0;
+      draft.backend[0]=id(cfg_p1_backend).current_option()=="Bambu LAN"?2:id(cfg_p1_backend).current_option()=="Klipper / Moonraker"?1:0;
+      draft.prefix[1]=id(cfg_p2_prefix).state;
+      draft.name[1]=id(cfg_p2_name).state;
+      draft.ams[1]=id(cfg_p2_ams).state;
+      draft.dual[1]=id(cfg_p2_kind).current_option()=="Dual nozzle"?1:0;
+      draft.backend[1]=id(cfg_p2_backend).current_option()=="Bambu LAN"?2:id(cfg_p2_backend).current_option()=="Klipper / Moonraker"?1:0;
+      draft.prefix[2]=id(cfg_p3_prefix).state;
+      draft.name[2]=id(cfg_p3_name).state;
+      draft.ams[2]=id(cfg_p3_ams).state;
+      draft.dual[2]=id(cfg_p3_kind).current_option()=="Dual nozzle"?1:0;
+      draft.backend[2]=id(cfg_p3_backend).current_option()=="Bambu LAN"?2:id(cfg_p3_backend).current_option()=="Klipper / Moonraker"?1:0;
+      auto candidate_storage=std::unique_ptr<printsphere::Settings>(new(std::nothrow) printsphere::Settings{});
+        if(!candidate_storage){id(config_notice)="Settings allocation failed";return;}
+        auto &candidate=*candidate_storage;
+      std::string error;
+      if(!printsphere::make_settings(draft,candidate,error)) {
+        id(config_notice)="INVALID: "+error;id(config_diag).publish_state(id(config_notice));
+        ESP_LOGW("printsphere.config","Rejected settings: %s",error.c_str());return;
+      }
+      if(printsphere::settings_equal(candidate,printsphere::printer_settings)&&!printsphere::download_bindings_pending) {
+        id(config_notice).clear();id(config_diag).update();return;
+      }
+      if(!global_preferences->sync()){
+        id(config_notice)="Pending preference write failed; printer configuration unchanged";id(config_diag).publish_state(id(config_notice));return;
+      }
+      if(!printsphere::settings_preference.save(&candidate)){
+        id(config_notice)="Settings could not be queued for saving";id(config_diag).publish_state(id(config_notice));return;
+      }
+      if(!global_preferences->sync()){
+        const bool restored=printsphere::settings_preference.save(&printsphere::printer_settings)&&global_preferences->sync();
+        id(config_notice)=restored?"Save failed; previous applied settings restored":"Save state uncertain; check storage and retry before restart";
+        id(config_diag).publish_state(id(config_notice));return;
+      }
+
+      id(config_diag).publish_state("SAVED - restarting display");
+      App.safe_reboot();
+- platform: template
+  name: Resume Auto Follow
+  icon: mdi:printer-search
+  on_press:
+  - lambda: |-
+      printsphere::focus.release_manual();
+      id(auto_follow).turn_on();id(focus_last_reason)="Auto follow resumed";
+- platform: template
+  name: Next Printer
+  icon: mdi:printer-3d
+  on_press:
+  - script.execute:
+      id: cycle_printer
+      delta: 1
+- platform: template
+  name: Previous Printer
+  icon: mdi:printer-3d
+  on_press:
+  - script.execute:
+      id: cycle_printer
+      delta: -1
+- platform: template
+  name: Choose Printer
+  icon: mdi:printer-search
+  on_press:
+  - script.execute: open_printer_picker
+touchscreen:
+- platform: cst816
+  id: round_touch
+  display: round_lcd
+  address: 21
+  interrupt_pin: GPIO0
+  reset_pin: GPIO1
+  skip_probe: true
+  update_interval: never
+  touch_timeout: 25ms
+  on_update:
+  - lambda: |-
+      for (const auto &t : touches) {
+        if (t.state!=1 && t.state!=2) continue;
+        const int x=t.x, y=t.y, vx=x-120, vy=y-120;
+        const int r2=vx*vx+vy*vy;
+        const uint32_t now=millis();
+        const bool ceremony_touch=printsphere::ui.policy.active();
+      if (!id(touching)) {
+            printsphere::focus.manual(now);
+          printsphere::info_carousel.touch(now);
+          id(touching)=true; id(tx0)=x; id(ty0)=y; id(tx)=x; id(ty)=y;
+          id(press_page)=id(page); id(press_ms)=now; id(touch_moved)=false;
+          id(press_rendered)=printsphere::ui.shown_page==id(page) && !printsphere::ui.busy() && (!id(dirty)||id(page)==7||id(page)==8);
+          id(press_profile)=printsphere::ui.view.status.size()==19?printsphere::ui.view.status[0]:"";
+          const bool swipe_lane=(id(page)==0||id(page)==7||id(page)==8)&&y>=72&&y<=168&&x>=12&&x<=228;
+          id(bezel_active)=!swipe_lane && r2 >= ${bezel_radius}*${bezel_radius} && r2 <= 128*128;
+          id(bezel_turned)=false; printsphere::ui.rotary.reset(vx,vy,now);
+          id(wake_only)=ceremony_touch||id(dimmed)||id(auto_sleeping)||!id(lcd_backlight).current_values.is_on();
+          if (id(wake_only)) {
+            id(dimmed)=false; id(auto_sleeping)=false;
+            auto c=id(lcd_backlight).turn_on(); c.set_brightness(id(normal_brightness).state/100.0f); c.perform();
+            id(dirty)=true;
+          }
+        }
+        id(tx)=x; id(ty)=y; id(last_touch_ms)=now;
+        const int dx=x-id(tx0),dy=y-id(ty0);
+        if (dx*dx+dy*dy>=12*12) {id(touch_moved)=true;id(confirm_stop)=0;}
+        if (id(wake_only)) break;
+        if (id(bezel_active)) {
+          if (r2<65*65 || r2>128*128) {
+            printsphere::ui.rotary.reset(0,0,now);id(touch_moved)=true;break;
+          }
+          const int n=printsphere::ui.rotary.update(vx,vy,now,${bezel_step_degrees},${bezel_direction});
+          if(n!=0){
+            id(bezel_turned)=true;id(touch_moved)=true;id(confirm_stop)=0;
+            id(navigate).execute(n);
+          }
+        }
+        break;
+      }
+  on_release:
+  - lambda: |-
+      if (!id(touching)) return;
+      id(touching)=false; id(last_touch_ms)=millis(); id(last_auto)=millis();
+      if(id(wake_only)) {id(wake_only)=false; id(dirty)=true; return;}
+      if(id(bezel_turned)) return;
+      int dx=id(tx)-id(tx0), dy=id(ty)-id(ty0), x=id(tx), y=id(ty);
+      if (!id(bezel_active) && std::abs(dx)>((id(page)==0||id(page)==7||id(page)==8)?26:35) && std::abs(dx)>std::abs(dy)) {
+        if(id(press_page)!=id(page))return;
+        if(id(page)==0||id(page)==7||id(page)==8)id(cycle_printer).execute(dx<0?1:-1);
+        else id(navigate).execute(dx<0?1:-1);
+        return;
+      }
+      if(id(page)==11&&std::abs(dy)>40&&std::abs(dy)>std::abs(dx)){id(picker_offset)=(id(picker_offset)+(dy<0?3:9))%12;id(dirty)=true;return;}
+      if (!id(bezel_active) && std::abs(dy)>40 && std::abs(dy)>std::abs(dx)) { float n=std::max(10.0f,std::min(100.0f,id(normal_brightness).state+(dy<0?10:-10))); auto c=id(normal_brightness).make_call(); c.set_value(n); c.perform(); id(dirty)=true; return; }
+      if(id(press_rendered)&&!id(touch_moved)&&id(page)==0&&id(press_page)==0&&x>=80&&x<=160&&y>=94&&y<=157&&millis()-id(press_ms)>=700){id(page)=12;id(display_settings_tab)=0;id(dirty)=true;return;}
+      // No control activation from a drag, prolonged hold, or a page that was not rendered at touch-down.
+      if (!id(press_rendered) || id(touch_moved) || millis()-id(press_ms)>1000 || id(press_page)!=id(page) || id(shown_page)!=id(page)) return;
+      if(id(page)==7||id(page)==8){
+        if(y<=52){
+          if(x<83||x>157)id(cycle_printer).execute(x<120?-1:1);
+          else id(open_printer_picker).execute();
+          return;
+        }
+        if(y>=207){
+          if(x<102)id(navigate).execute(-1);
+          else if(x>138)id(navigate).execute(1);
+          else {id(page)=0;id(dirty)=true;id(confirm_stop)=0;}
+          return;
+        }
+      }
+      // Bottom navigation and top home. Bezel taps can navigate, but cannot dispatch printer commands.
+      if ((id(page)==0 && y>=217 && y<=235) || (id(page)!=0 && y>=195 && y<=218)) { if(x<100) id(navigate).execute(-1); else if(x>140) id(navigate).execute(1); else { id(page)=0; id(confirm_stop)=0; id(dirty)=true; } return; }
+      if (x>=70 && x<=170 && ((id(page)==0&&y>=60&&y<=84)||(id(page)!=0&&y>=14&&y<=37))) {
+        id(open_printer_picker).execute();return;
+      }
+      if (id(page)==2 && x>=60 && x<=180 && y>=39 && y<=65) { id(ams_index)=(id(ams_index)+1)%4; id(dirty)=true; return; }
+      if ((id(page)==7||id(page)==8) && x>=36 && x<=204 && y>=39 && y<195) { id(page)=15-id(page); id(dirty)=true; return; }
+      if (id(bezel_active)) return;
+      if(id(page)==0&&x>=80&&x<=160&&y>=94&&y<=157){printsphere::info_carousel.next(millis());id(dirty)=true;return;}
+      if(id(page)==12&&x>=44&&x<=196){
+        if(y>=35&&y<56){id(display_settings_tab)=1-id(display_settings_tab);id(dirty)=true;return;}
+        const int row=(y-55)/24;
+        if(y>=55&&row>=0&&row<5){
+          if(id(display_settings_tab)==0){
+            if(row==0)id(center_rotate).toggle();
+            else{esphome::switch_::Switch *items[]={id(center_progress),id(center_image),id(center_remaining),id(center_temps)};
+              const uint8_t mask=printsphere::info_carousel.enabled_mask();
+              if(!items[row-1]->state||(mask&(mask-1U)))items[row-1]->toggle();
+            }
+          }else{
+            if(row==0){auto c=id(center_interval_seconds).make_call();c.set_value(std::clamp(id(center_interval_seconds).state+(x<120?-1:1),3.0f,60.0f));c.perform();}
+            if(row==1)id(auto_pages).toggle();
+            if(row==2){auto c=id(page_interval_seconds).make_call();c.set_value(std::clamp(id(page_interval_seconds).state+(x<120?-1:1),5.0f,120.0f));c.perform();}
+            if(row==3)id(auto_dim).toggle();if(row==4)id(auto_off).toggle();
+          }
+          id(dirty)=true;return;
+        }
+      }
+      if(id(page)==11&&x>=45&&x<=195){
+        if(y>=166&&y<=190){id(picker_offset)=(id(picker_offset)+(x<120?9:3))%12;id(dirty)=true;return;}
+        int row=-1;if(y>=58&&y<90)row=0;else if(y>=94&&y<126)row=1;else if(y>=130&&y<162)row=2;
+        const int slot=id(picker_offset)+row;
+        if(row>=0&&slot>=0&&slot<10){
+          if(!printsphere::profile_enabled(printsphere::printer_settings.profiles[slot])){id(notice)="Configure this printer in HA";id(notice_at)=millis();id(dirty)=true;return;}
+          auto c=id(selected_printer).make_call();c.set_option("Printer "+std::to_string(slot+1));c.perform();
+          id(page)=id(picker_return_page);id(picker_return_page)=0;id(dirty)=true;printsphere::ui.force_refresh();
+        }
+        return;
+      }
+      const auto &v=id(pkt_status);
+      const bool connected=printsphere::ui.policy.ready(millis());
+      if (!connected || v.size()!=19 || v[0]!=id(press_profile)) return;
+      id(command_profile)=v[0]; id(command).clear();
+      if (id(page)==10 && x>=42 && x<=198 && v[18]=="1" && v[15].size()==4) {
+        if(y>=60 && y<95) {
+          if(x<118 && v[15][0]=='1' && (v[1]=="running"||v[1]=="printing")) id(command)="pause";
+          if(x>=122 && v[15][1]=='1' && (v[1]=="pause"||v[1]=="paused")) id(command)="resume";
+        } else if(y>=100 && y<135 && v[15][3]=='1') id(command)="light";
+        else if(y>=140 && y<174 && v[15][2]=='1' && (v[1]=="running"||v[1]=="printing"||v[1]=="pause"||v[1]=="paused"||v[1]=="prepare")) {
+          if(id(confirm_stop)!=0 && millis()-id(confirm_stop)<5000) { id(command)="stop"; id(confirm_stop)=0; }
+          else { id(confirm_stop)=millis(); id(dirty)=true; return; }
+        }
+      }
+      if (!id(command).empty()) { id(confirm_stop)=0; id(send_cmd).execute(); id(dirty)=true; }
+interval:
+- interval: 100ms
+  then:
+  - lambda: |-
+      const uint32_t now=millis();
+      // Fail-safe for a lost release IRQ: drop gesture, never synthesize a command.
+      if(id(touching) && now-id(last_touch_ms)>2500){id(touching)=false;id(wake_only)=false;id(bezel_active)=false;id(bezel_turned)=false;id(touch_moved)=true;id(confirm_stop)=0;}
+      static uint32_t camera_since=0;
+      if(id(page)!=8||id(touching))camera_since=0;
+      else if(!camera_since)camera_since=now;
+      else if(now-camera_since>=45000U){
+        id(page)=0;id(last_auto)=now;id(dirty)=true;camera_since=0;
+      }
+      if(id(confirm_stop)!=0 && now-id(confirm_stop)>=5000) { id(confirm_stop)=0; id(dirty)=true; }
+      if(!id(notice).empty() && now-id(notice_at)>=3000) { id(notice).clear(); id(dirty)=true; }
+      if(!printsphere::ui.policy.active() && id(auto_pages).state && !id(touching) && !id(dimmed) && !id(auto_sleeping) && id(page)<2 && now-id(last_auto)>=static_cast<uint32_t>(id(page_interval_seconds).state*1000.0f) && now-id(last_touch_ms)>=10000) { id(page)=1-id(page); id(last_auto)=now; id(dirty)=true; }
+      if(!printsphere::ui.policy.active() && id(auto_dim).state && !id(dimmed) && !id(auto_sleeping) && !id(touching) && now-id(last_touch_ms)>id(dim_seconds).state*1000 && id(lcd_backlight).current_values.is_on()) { id(dimmed)=true; auto c=id(lcd_backlight).turn_on(); c.set_brightness(0.1f); c.perform(); }
+      if(!printsphere::ui.policy.active() && id(auto_off).state && !id(auto_sleeping) && !id(touching) && now-id(last_touch_ms)>=300000 && id(lcd_backlight).current_values.is_on()) { id(auto_sleeping)=true; auto c=id(lcd_backlight).turn_off(); c.perform(); }
+      if(!id(auto_off).state && id(auto_sleeping)) { id(auto_sleeping)=false; id(dimmed)=false; auto c=id(lcd_backlight).turn_on(); c.set_brightness(id(normal_brightness).state/100.0f); c.perform(); }
+      if(!id(auto_dim).state && id(dimmed) && !id(auto_sleeping)) { id(dimmed)=false; id(auto_sleeping)=false; auto c=id(lcd_backlight).turn_on(); c.set_brightness(id(normal_brightness).state/100.0f); c.perform(); }
+- interval: 50ms
+  then:
+  - lambda: |-
+      const int pg=id(page);const uint32_t now=millis();
+      auto defer=[&](bool retry=false){id(media_need_network)=false;id(media_acquire_started)=0;
+        if(retry){id(media_retry_active)=true;id(media_retry_at)=now;}};
+      auto &schedule=printsphere::display_schedule;
+      if(pg!=8)schedule.reset_camera();
+      const bool wanted=pg==7||pg==8||(pg==0&&id(center_image).state);
+      if(!wanted||id(auto_sleeping)||!id(lcd_backlight).current_values.is_on()||printsphere::ui.ota){schedule.reset_camera();defer();return;}
+      if(!printsphere::has_ha_client(id(ha_api))){id(media_reason)="HA media disconnected";defer();return;}
+      if(id(media_retry_active)){if(now-id(media_retry_at)<30000){defer();return;}id(media_retry_active)=false;}
+      if(id(image_busy))return;
+      using F=printsphere::DirectSources::Field;auto &raw=printsphere::sources;
+      const bool camera=pg==8;
+      const bool owner=id(image_page)==pg&&id(image_profile)==raw.profile_name();
+      if(camera){
+        if(!owner)schedule.reset_camera();
+        if(owner&&id(image_ok)&&id(thumb).is_loaded())return;
+        if(!schedule.allow_camera(now,id(bambu_lan))){defer();return;}
+      }
+      const bool changed=!camera&&!raw.value(F::COVER_STAMP).empty()&&raw.value(F::COVER_STAMP)!=id(image_revision);
+      if(owner&&!schedule.due(camera,id(image_ok),changed,now-id(image_last))){
+        if(!camera||!id(image_ok))defer();
+        return;
+      }
+      const std::string profile=raw.profile_name();id(media_profile)=profile;
+      const std::string native=camera?std::string():raw.value(F::COVER_NATIVE_URL);
+      const std::string path=camera?raw.value(F::CAMERA_URL):raw.value(F::COVER_URL);
+      // Match the exact relative HA media endpoints; do not follow a printer-supplied remote URL.
+      const bool valid_native=native.rfind("/api/printsphere_bridge/rgb565/image.",0)==0&&native.find("?token=")!=std::string::npos;
+      const bool valid_proxy=(path.rfind("/api/image_proxy/image.",0)==0||path.rfind("/api/camera_proxy/camera.",0)==0)&&path.find("?token=")!=std::string::npos;
+      const bool live_native=camera&&path.rfind("/api/camera_proxy/camera.",0)==0&&valid_proxy;
+      id(media_native)=live_native||(valid_native&&!camera);
+      if(!id(media_native)&&!valid_proxy){id(media_reason)="No HA image URL";defer();return;}
+      // Only the asynchronous RGB565 worker may start during live needle motion.
+      if(!printsphere::ui.media_allowed(pg,id(media_native))||(id(previous_error)&&pg==0)||id(touching)||now-id(last_touch_ms)<${media_quiet_ms}){defer();return;}
+      if(!id(media_need_network))id(media_acquire_started)=now;
+      id(media_need_network)=true;id(bambu_lan).set_paused(true);
+      if(!id(bambu_lan).network_idle()||!id(thumb).network_idle()){
+        if(now-id(media_acquire_started)>=10000){id(media_reason)="Network busy; retry in 30s";defer(true);}return;
+      }
+      id(media_url).clear();id(media_revision)=raw.value(F::COVER_STAMP);
+      std::string base=printsphere::printer_settings.ha_base_url;while(!base.empty()&&base.back()=='/')base.pop_back();
+      if(live_native)id(media_url)=base+"/api/printsphere_bridge/rgb565/"+path.substr(sizeof("/api/camera_proxy/")-1)+"&size=152&view=wide&after="+std::to_string(id(thumb).frame_crc());
+      else if(id(media_native))id(media_url)=base+native+"&size="+(pg==0?"48":"128");
+      else if(valid_proxy){id(media_url)=base+path;if(path.rfind("/api/camera_proxy/",0)==0)id(media_url)+=pg==0?"&width=48&height=48":"&width=128&height=128";}
+      // Set the decode bound only after the previous request and worker have stopped.
+      id(thumb).set_resolution(pg==0?48:live_native?152:${media_resolution});
+      if(id(media_native)?!id(thumb).can_start_native():!id(thumb).can_start()){id(media_reason)="Low memory; retry in 30s";defer(true);return;}
+      id(image_ok)=false;id(image_busy)=true;id(image_page)=pg;id(image_profile)=profile;
+      id(image_revision)=id(media_revision);id(image_last)=now;id(media_reason)="Downloading";id(dirty)=true;
+      const bool started=id(media_native)?id(thumb).request_native(id(media_url)):id(thumb).request(id(media_url));
+      if(!started){defer(true);id(image_busy)=false;id(media_reason)=id(thumb).status();id(dirty)=true;}
+
+display:
+- platform: mipi_spi
+  id: round_lcd
+  model: GC9A01A
+  cs_pin: GPIO10
+  dc_pin:
+    number: GPIO2
+    ignore_strapping_warning: true
+  dimensions: 240x240
+  data_rate: ${spi_rate}
+  spi_mode: MODE0
+  color_order: bgr
+  invert_colors: true
+  rotation: ${screen_rotation}
+  color_depth: 16
+  byte_order: big_endian
+  auto_clear_enabled: false
+  buffer_size: ${lcd_buffer}
+  update_interval: never
+  lambda: return; // The cooperative StripCanvas renderer sends native RGB565 rectangles.
+time:
+- platform: sntp
+  id: lan_clock
+  timezone: Asia/Seoul
+- platform: homeassistant
+  id: ha_clock
+  timezone: Asia/Seoul
+printsphere_bambu:
+  id: bambu_lan
+  min_free_heap: 90112
+  min_largest_block: 24576
+  dwell: 5s
+  stale_after: 180s
+http_request:
+  id: media_http
+  timeout: 8s
+  follow_redirects: false
+  verify_ssl: true
+printsphere_image:
+  id: thumb
+  min_largest_block: 20480
+  http_request_id: media_http
+  resolution: ${media_resolution}
+  max_download_bytes: 49152
+  reserve_bytes: 12288
+  timeout: 8s
+  on_finished:
+  - lambda: id(image_ok)=true; id(image_busy)=false; id(media_need_network)=id(page)==8; id(media_reason)=id(thumb).status(); id(dirty)=true;
+  on_error:
+  - lambda: id(image_ok)=false; id(image_busy)=false; id(media_need_network)=false; id(media_reason)=id(thumb).status(); id(dirty)=true;
+select:
+- platform: template
+  id: selected_printer
+  name: Selected Printer
+  options:
+  - Printer 1
+  - Printer 2
+  - Printer 3
+  - Printer 4
+  - Printer 5
+  - Printer 6
+  - Printer 7
+  - Printer 8
+  - Printer 9
+  - Printer 10
+  initial_option: Printer 1
+  optimistic: true
+  restore_value: true
+  on_value:
+  - lambda: |-
+      if(id(focus_initialized)&&!id(focus_automatic_change)) {
+        printsphere::focus.manual(millis());
+        printsphere::ui.policy.cancel(millis());
+        id(focus_last_reason)="Manual selection";
+      }
+      printsphere::sources.select(std::clamp(atoi(x.c_str()+8)-1,0,9));
+      // Automatic focus must not feed back into transport rotation and repeat every visited slot.
+      if(!id(focus_automatic_change))id(bambu_lan).set_selected(static_cast<int>(printsphere::sources.selected()));
+      // Keep both independent display timers running across automatic printer changes.
+      // Otherwise5s auto-focus prevents the5s center cycle and12s page cycle forever.
+      if(!id(focus_automatic_change))printsphere::info_carousel.reset(millis());
+      id(media_need_network)=false;id(media_acquire_started)=0;id(media_retry_active)=false;
+      id(confirm_stop)=0;id(command).clear();id(command_profile).clear();id(command_entity).clear();
+      id(ams_index)=0;id(media_profile)=printsphere::sources.profile_name();
+      id(thumb).release();id(image_busy)=false;id(image_ok)=false;id(image_page)=-1;
+      id(image_profile).clear();id(image_revision).clear();id(media_url).clear();id(media_revision).clear();
+      id(notice).clear();id(dirty)=true;
+      if(!id(focus_automatic_change))id(last_auto)=millis();
+      printsphere::ui.force_refresh();
+- platform: template
+  id: cfg_p1_kind
+  name: Printer 1 Nozzle Layout
+  entity_category: config
+  options:
+  - Dual nozzle
+  - Single nozzle
+  initial_option: Dual nozzle
+  optimistic: true
+  restore_value: true
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p2_kind
+  name: Printer 2 Nozzle Layout
+  entity_category: config
+  options:
+  - Dual nozzle
+  - Single nozzle
+  initial_option: Single nozzle
+  optimistic: true
+  restore_value: true
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p3_kind
+  name: Printer 3 Nozzle Layout
+  entity_category: config
+  options:
+  - Dual nozzle
+  - Single nozzle
+  initial_option: Single nozzle
+  optimistic: true
+  restore_value: true
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p1_backend
+  name: Printer 1 Backend
+  entity_category: config
+  options:
+  - Bambu Lab
+  - Klipper / Moonraker
+  - Bambu LAN
+  initial_option: Bambu Lab
+  optimistic: true
+  restore_value: true
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p2_backend
+  name: Printer 2 Backend
+  entity_category: config
+  options:
+  - Bambu Lab
+  - Klipper / Moonraker
+  - Bambu LAN
+  initial_option: Bambu Lab
+  optimistic: true
+  restore_value: true
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p3_backend
+  name: Printer 3 Backend
+  entity_category: config
+  options:
+  - Bambu Lab
+  - Klipper / Moonraker
+  - Bambu LAN
+  initial_option: Bambu Lab
+  optimistic: true
+  restore_value: true
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+text:
+- platform: template
+  id: cfg_p1_prefix
+  name: Printer 1 Sensor ID
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 128
+  initial_value: h2c_000000000000001
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p1_name
+  name: Printer 1 Display Name
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 24
+  initial_value: H2C
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p1_ams
+  name: Printer 1 AMS Prefixes
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 255
+  initial_value: ''
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p2_prefix
+  name: Printer 2 Sensor ID
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 128
+  initial_value: a1_000000000000002
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p2_name
+  name: Printer 2 Display Name
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 24
+  initial_value: A1-1
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p2_ams
+  name: Printer 2 AMS Prefixes
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 255
+  initial_value: ''
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p3_prefix
+  name: Printer 3 Sensor ID
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 128
+  initial_value: a1_000000000000003
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p3_name
+  name: Printer 3 Display Name
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 24
+  initial_value: A1-2
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_p3_ams
+  name: Printer 3 AMS Prefixes
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 255
+  initial_value: ''
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:printer-3d
+  set_action:
+  - lambda: id(config_notice).clear();
+- platform: template
+  id: cfg_ha_url
+  name: HA Image Base URL
+  entity_category: config
+  mode: text
+  min_length: 0
+  max_length: 191
+  initial_value: https://homeassistant.invalid
+  optimistic: true
+  restore_value: true
+  update_interval: never
+  icon: mdi:web
+  set_action:
+  - lambda: id(config_notice).clear();

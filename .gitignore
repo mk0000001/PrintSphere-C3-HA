@@ -1,0 +1,13 @@
+secrets.yaml
+.env*
+.esphome/
+__pycache__/
+*.py[cod]
+.venv/
+.storage/
+*.bin
+*.log
+*.key
+*.zip
+*.tgz
+*.tar.gz
