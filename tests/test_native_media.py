@@ -89,7 +89,37 @@ def load(name, path):
 
 
 media = load("printsphere_bridge.media", COMPONENT / "media.py")
+moon = load("printsphere_bridge.moon_cover", COMPONENT / "moon_cover.py")
 images = load("printsphere_bridge.image", COMPONENT / "image.py")
+
+
+class MoonTests(unittest.IsolatedAsyncioTestCase):
+    async def test_job_selection(self):
+        stats = {"state": "standby", "filename": ""}
+        paths = []
+
+        async def get(path, binary=False):
+            paths.append(path)
+            if binary:
+                return b"preview"
+            if "objects" in path:
+                return {"status": {"print_stats": stats}}
+            if "history" in path:
+                return {"jobs": [{"filename": "nested/a b.3mf"}]}
+            return {"thumbnails": [
+                {"width": 32, "height": 32, "relative_path": ".thumbs/small.png"},
+                {"width": 512, "height": 512, "size": 0, "relative_path": ".thumbs/a b/plate.png"},
+            ]}
+
+        self.assertEqual(await moon.job_cover(get), b"preview")
+        self.assertEqual(paths[-1], "/server/files/gcodes/nested/.thumbs/a%20b/plate.png")
+        stats.update(state="paused")
+        self.assertIsNone(await moon.job_cover(get))
+        stats.update(state="cancelled", filename="job.gcode")
+        paths.clear()
+        self.assertEqual(await moon.job_cover(get), b"preview")
+        self.assertNotIn("history", "".join(paths))
+        self.assertEqual(paths[-1], "/server/files/gcodes/.thumbs/a%20b/plate.png")
 
 
 def png(width=400, height=300, mode="RGB", color=(32, 144, 224)):

@@ -21,6 +21,7 @@ from homeassistant.helpers.event import (
     async_track_time_interval,
 )
 from homeassistant.util import dt as dt_util
+from .moon_cover import moon_cover
 
 from .media import (
     DATA_KEY,
@@ -215,15 +216,20 @@ class BridgeThumbnail(ImageEntity):
                 )
             else:
                 fetched_at = time.monotonic()
-                if source.startswith("camera."):
+                content = None
+                if re.fullmatch(r"camera\..+_thumbnail(?:_\d+)?", source):
+                    content = await moon_cover(self._hass, source)
+                if not content and source.startswith("camera."):
                     result = await camera.async_get_image(
                         self._hass, source, timeout=8, width=128, height=128
                     )
-                else:
+                    content = result.content
+                elif not content:
                     result = await image.async_get_image(self._hass, source, timeout=8)
+                    content = result.content
                 self._check_current(source, revision)
                 prepared, rendered = await self._hass.async_add_executor_job(
-                    prepare_thumbnail, result.content, size
+                    prepare_thumbnail, content, size
                 )
             # No stale thumbnail may be published after a source update or a
             # config reload while image loading runs in the executor.

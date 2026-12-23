@@ -98,7 +98,16 @@ class PrintSpherePanel extends HTMLElement {
       this.grid.append(open);
     }
     const sections=new Map();
-    for(const {entity_id:id} of items){
+    const covers=new Map();
+    for(const group of this.groups?.values()||[]){
+      for(const e of group){
+        if(e.platform!=="printsphere_bridge"||!e.entity_id.startsWith("image."))continue;
+        const attr=this.h.states[e.entity_id]?.attributes;
+        if(attr?.source_entity && attr.entity_picture)covers.set(attr.source_entity,e.entity_id);
+      }
+    }
+    for(const {entity_id:original} of items){
+      const id=covers.get(original)||original;
       if(relay && source.entity_id===id)continue;
       const state=this.h.states[id];
       const title=state?.attributes.friendly_name||id;
@@ -120,7 +129,8 @@ class PrintSpherePanel extends HTMLElement {
         if(media==="cover"){
           const preview=document.createElement("img");
           preview.alt="";preview.loading="lazy";preview.className="preview";
-          preview.onerror=()=>{preview.hidden=true;};
+          preview.onerror=()=>{preview.hidden=true;row.lastChild.textContent="커버 없음";};
+          preview.onload=()=>{preview.hidden=false;row.lastChild.textContent="커버 보기";};
           row.prepend(preview);
         }else{
           const icon=document.createElement("ha-icon");
@@ -138,7 +148,9 @@ class PrintSpherePanel extends HTMLElement {
     row.ready=true;row.lastState=s;row.disabled=!s;
     const preview=row.querySelector("img");
     if(preview){
-      const url=s?.attributes.entity_picture;
+      let url=s?.attributes.entity_picture;
+      if(url && s.attributes.source_entity?.startsWith("camera.") && s.state!=="unavailable")
+        url+=(url.includes("?")?"&":"?")+"v="+encodeURIComponent(s.state);
       if(url && preview.getAttribute("src")!==url){preview.hidden=false;preview.src=url;}
       if(!url){preview.hidden=true;preview.removeAttribute("src");}
     }

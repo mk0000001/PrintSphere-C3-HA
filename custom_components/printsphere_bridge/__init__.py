@@ -37,7 +37,7 @@ async def async_setup(hass, config):
         "printsphere-panel",
         sidebar_title="PrintSphere",
         sidebar_icon="mdi:printer-3d",
-        module_url=path + "?v=4133",
+        module_url=path + "?v=4134",
         require_admin=True,
     )
     return True
