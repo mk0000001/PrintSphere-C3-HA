@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<title>PrintSphere C3</title>
+<circle cx="64" cy="64" r="64" fill="#0b1d33"/>
+<path fill="#f6fbff" d="M44 17h40v12H44zm-4 18h48L70 55H58z"/>
+<path fill="#41efcb" d="M18 61Q64 81 110 61Q110 69 108 75Q64 94 20 75Q18 69 18 61Z"/>
+<path fill="#31c6ef" d="M24 84Q64 99 104 84Q99 94 90 100Q64 109 38 100Q29 94 24 84Z"/>
+</svg>

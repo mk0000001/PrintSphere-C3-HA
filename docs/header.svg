@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 240" width="960" height="240">
+<title>PrintSphere C3 for Home Assistant</title>
+<rect width="960" height="240" rx="26" fill="#0b1d33"/>
+<g transform="translate(54 56)">
+<circle cx="64" cy="64" r="64" fill="#0b1d33"/>
+<path fill="#f6fbff" d="M44 17h40v12H44zm-4 18h48L70 55H58z"/>
+<path fill="#41efcb" d="M18 61Q64 81 110 61Q110 69 108 75Q64 94 20 75Q18 69 18 61Z"/>
+<path fill="#31c6ef" d="M24 84Q64 99 104 84Q99 94 90 100Q64 109 38 100Q29 94 24 84Z"/>
+<circle cx="64" cy="64" r="67" fill="none" stroke="#29455e" stroke-width="3"/>
+</g>
+<g font-family="Segoe UI, sans-serif">
+<text x="222" y="133" font-size="76" font-weight="700" letter-spacing="-3" fill="#f6fbff">PrintSphere<tspan dx="14" fill="#41efcb"> C3</tspan></text>
+<text x="226" y="176" font-size="21" font-weight="500" letter-spacing="2" fill="#b4d1e5">ESPHome  /  Home Assistant</text>
+</g>
+<g fill="none" stroke-width="12" stroke-linecap="round">
+<circle cx="956" cy="120" r="176" stroke="#15334b"/>
+<circle cx="956" cy="120" r="143" stroke="#204762"/>
+<path d="M854 79a110 110 0 0 0 63 144" stroke="#31c6ef"/>
+<path d="M917 54a77 77 0 0 0 0 132" stroke="#41efcb"/>
+</g></svg>

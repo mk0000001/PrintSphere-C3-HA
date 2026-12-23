@@ -12,7 +12,7 @@ class PrintSpherePanel extends HTMLElement {
         button{text-align:left;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere}
         button:hover{border-color:var(--primary-color)}b{color:var(--primary-color);font-weight:500}p{line-height:1.5}
       </style>
-      <main><header><ha-menu-button></ha-menu-button><h1>PrintSphere</h1><select aria-label="프린터"></select>
+      <main><header><ha-menu-button></ha-menu-button><img src="/api/brands/integration/printsphere_bridge/icon.png" width="38" height="38" alt="PrintSphere C3"><h1>PrintSphere</h1><select aria-label="프린터"></select>
       <input type="search" placeholder="기능 또는 엔터티 검색"><button>새로고침</button></header>
       <p role="status">프린터를 불러오는 중입니다.</p><div></div></main>`;
     this.pick=this.shadowRoot.querySelector("select");

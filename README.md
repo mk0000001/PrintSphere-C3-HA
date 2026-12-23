@@ -1,4 +1,4 @@
-# PrintSphere C3 HA
+![PrintSphere C3 HA](docs/header.png)
 
 Home Assistant에서 최대 10대의 3D 프린터를 설정하고 ESP32-C3 원형 화면에서 출력 상태와 카메라를 확인합니다.
 
