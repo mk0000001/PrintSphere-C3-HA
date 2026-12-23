@@ -162,6 +162,16 @@ class Hass:
 
 
 class TransformTests(unittest.TestCase):
+    def test_camera_wire_roundtrip(self):
+        import zlib
+        raw = media.pack_pixels(bytes(range(256)) * 171, 152, 96)
+        wire = media.deflate_camera(raw)
+        self.assertEqual(wire[:8], b"PSZ1" + raw[4:8])
+        self.assertEqual(int.from_bytes(wire[8:12], "little"), len(wire)-16)
+        self.assertEqual(wire[12:16], raw[12:16])
+        self.assertEqual(zlib.decompress(wire[16:], -15), raw[16:])
+        self.assertEqual(media.deflate_camera(wire), wire)
+
     def test_all_sizes_crc_and_rgb565_order(self):
         for size in (48, 64, 96, 128):
             value = media.transform_image(png(), size)

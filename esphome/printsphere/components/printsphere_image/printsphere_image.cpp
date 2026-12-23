@@ -6,6 +6,11 @@
 #include <cstring>
 #include <cstdio>
 #include <new>
+#if defined(USE_ESP32) && defined(CONFIG_IDF_TARGET_ESP32C3)
+#include <memory>
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include "miniz.h"
+#endif
 #if defined(USE_ESP32) || defined(PRINTSPHERE_NATIVE_WORKER_TEST)
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -530,6 +535,7 @@ bool StagedImage::start_native_worker_(const std::string &url) {
   native_job_ = RAMAllocator<NativeJob>().make_unique();
   if (!native_job_) { fail_("Native image worker memory unavailable"); return false; }
   native_job_->url = url;
+  native_job_->allow_deflate=!raw_until_ || int32_t(millis()-raw_until_)>=0;
   native_job_->connection=warm_;
   warm_=nullptr;
   native_job_->timeout_ms = timeout_ms_;
@@ -543,7 +549,7 @@ bool StagedImage::start_native_worker_(const std::string &url) {
   const auto memory=heap_();
   const size_t tls_guard=!secure_?0U:native_job_->connection?16384U:32768U;
   if((resolution_==152 || resolution_==128) && memory.largest>=frame_bytes &&
-      memory.free>=frame_bytes+reserve_bytes_+8192+10240+tls_guard){
+      memory.free>=frame_bytes+reserve_bytes_+8192+(native_job_->connection?2048:10240)+tls_guard){
     native_job_->pixels=RAMAllocator<uint8_t>().allocate(frame_bytes);
     if(native_job_->pixels){
       native_job_->allocated=frame_bytes;
@@ -572,6 +578,7 @@ void StagedImage::native_worker_(void *argument) {
   auto &job = *static_cast<NativeJob *>(argument);
   const auto cancelled = [&] { return job.cancel.load(std::memory_order_acquire); };
   esp_http_client_handle_t client = static_cast<esp_http_client_handle_t>(job.connection);
+  const bool reused=client!=nullptr;
   job.connection=nullptr;
   const bool live=job.resolution==152 && job.url.find("&view=wide")!=std::string::npos;
   const auto work = [&]() -> const char * {
@@ -600,6 +607,15 @@ void StagedImage::native_worker_(void *argument) {
 #endif
     client = esp_http_client_init(&config);
     if (!client) return "Native image HTTP memory unavailable";
+#if defined(USE_ESP32) && defined(CONFIG_IDF_TARGET_ESP32C3)
+    // Do not negotiate compression unless a complete output buffer and the
+    // ROM decoder workspace both fit. No compressed-frame allocation.
+    std::unique_ptr<tinfl_decompressor> inflater;
+    if (live && job.allow_deflate && job.pixels && job.allocated==152*96*2 &&
+        heap_caps_get_free_size(MALLOC_CAP_8BIT)>sizeof(tinfl_decompressor)+job.reserve_bytes+(secure?(reused?16384U:24576U):6144U))
+      inflater.reset(new(std::nothrow) tinfl_decompressor);
+    if (live)esp_http_client_set_header(client,"X-PrintSphere-Encoding",inflater?"psz1":"identity");
+#endif
     esp_http_client_set_header(client, "Accept", "application/x-printsphere-rgb565");
     esp_http_client_set_header(client, "Connection", live?"keep-alive":"close");
     if (cancelled()) return "Image cancelled";
@@ -643,11 +659,45 @@ void StagedImage::native_worker_(void *argument) {
       if (received <= 0) return "Native image header truncated";
       header_size += received;
     }
-    if (std::memcmp(header, "PSR1", 4)) return "Native image header invalid";
+
     const uint16_t sw = le16(header + 4), sh = le16(header + 6);
     const size_t payload = le32(header + 8);
     const uint32_t expected_crc = le32(header + 12);
     job.frame_crc=expected_crc;
+    job.wire_bytes=payload+16;
+#if defined(USE_ESP32) && defined(CONFIG_IDF_TARGET_ESP32C3)
+    if (!std::memcmp(header,"PSZ1",4)) {
+      constexpr size_t bytes=152*96*2;
+      if(!inflater || !job.pixels || job.allocated!=bytes || sw!=152 || sh!=96 ||
+         !payload || payload>=bytes || (length>0 && length!=int64_t(payload+16)))
+        return "Invalid compressed camera frame";
+      tinfl_init(inflater.get());
+      uint8_t input[1024];
+      size_t left=payload, written=0;
+      tinfl_status status=TINFL_STATUS_NEEDS_MORE_INPUT;
+      while(left && status==TINFL_STATUS_NEEDS_MORE_INPUT){
+        const int got=read(input,std::min(left,sizeof(input)));
+        if(got<=0)return "Truncated camera stream";
+        left-=got;
+        size_t consumed=got, produced=bytes-written;
+        const int64_t t=esp_timer_get_time();
+        status=tinfl_decompress(inflater.get(),input,&consumed,job.pixels,job.pixels+written,
+          &produced,TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF|(left?TINFL_FLAG_HAS_MORE_INPUT:0));
+        job.inflate_us+=esp_timer_get_time()-t;
+        if(consumed!=size_t(got) || produced>bytes-written)return "Invalid camera stream";
+        written+=produced;
+      }
+      if(status!=TINFL_STATUS_DONE || left || written!=bytes ||
+         (crc32_(0xFFFFFFFFU,job.pixels,bytes)^0xFFFFFFFFU)!=expected_crc)
+        return "Camera inflate or CRC failed";
+      if(!length){uint8_t extra;if(read(&extra,1)!=0)return "Extra camera data";}
+      job.width=sw;job.height=sh;job.source_bound=job.chosen=sw;
+      job.rx_ms=(esp_timer_get_time()-body_started)/1000;
+      return cancelled()?"Image cancelled":nullptr;
+    }
+    inflater.reset();
+#endif
+    if (std::memcmp(header, "PSR1", 4)) return "Native image header invalid";
     if (!sw || !sh || sw > 152 || sh > 152 || payload != size_t(sw) * sh * 2 ||
         payload + sizeof(header) > job.max_download_bytes ||
         (length > 0 && size_t(length) != payload + sizeof(header))) return "Native image dimensions or length invalid";
@@ -717,12 +767,14 @@ void StagedImage::consume_native_worker_() {
   if (!native_task_.deallocate()) return;
   const bool cancelled = native_job_->cancel.load(std::memory_order_acquire) || active_generation_ != generation_;
   const char *error = native_job_->error;
+  if(error && !cancelled && native_job_->resolution==152)raw_until_=millis()+15000U;
   warm_=native_job_->connection;
   if(warm_){
     if(cancelled||error)close_idle_camera();
     else warm_key_=native_job_->url.substr(0,native_job_->url.find("&after="));
   }
   if (!cancelled && !error) {
+    wire_bytes_=native_job_->wire_bytes;inflate_us_=native_job_->inflate_us;
     wait_ms_=native_job_->wait_ms;rx_ms_=native_job_->rx_ms;
     frame_crc_=native_job_->frame_crc;
     native_pixels_ = native_job_->pixels;

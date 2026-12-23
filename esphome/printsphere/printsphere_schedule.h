@@ -16,11 +16,11 @@ class DisplaySchedule {
   }
   void reset_camera() { phase_=Idle; }
   template<class Lan>
-  bool allow_camera(uint32_t now, Lan *lan) { return allow_camera(now,*lan); }
+  bool allow_camera(uint32_t now, Lan *lan, uint32_t burst_ms=9000U) { return allow_camera(now,*lan,burst_ms); }
   template<class Lan>
-  bool allow_camera(uint32_t now, const Lan &lan) {
+  bool allow_camera(uint32_t now, const Lan &lan, uint32_t burst_ms=9000U) {
     if(phase_==Idle)start_burst(now);
-    if(phase_==Frames && now-start_>=9000U){
+    if(phase_==Frames && now-start_>=burst_ms){
       // Start the reconnect deadline when the last frame actually releases
       // the radio, not while a slow download is still in flight.
       phase_=Telemetry;
@@ -38,7 +38,7 @@ class DisplaySchedule {
   }
   static bool due(bool camera,bool ok,bool changed,uint32_t elapsed){
     if(!ok)return elapsed>=(camera?1500U:30000U);
-    return elapsed>=(camera?125U:changed?2000U:60000U);
+    return elapsed>=(camera?60U:changed?2000U:60000U);
   }
  private:
   enum Phase {Idle, Frames, Telemetry};

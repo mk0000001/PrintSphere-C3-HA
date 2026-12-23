@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.13.9
+# PrintSphere C3 HA 4.14.0
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
@@ -751,7 +751,9 @@ esphome:
             static uint32_t prev_crc=0;
             if(prev_crc!=id(thumb).frame_crc()){prev_crc=id(thumb).frame_crc();++id(camera_changed);}
             ++id(camera_commits);
-            id(camera_info)=std::to_string(id(thumb).get_width())+"px "+std::to_string(millis()-id(image_last))+"ms wait "+std::to_string(id(thumb).wait_ms())+" rx "+std::to_string(id(thumb).rx_ms());
+            id(camera_info)=std::to_string(id(thumb).get_width())+"px "+std::to_string(millis()-id(image_last))+"ms wait "+std::to_string(id(thumb).wait_ms())+" rx "+std::to_string(id(thumb).rx_ms())+
+              " bytes "+std::to_string(id(thumb).wire_bytes())+" unzip_us "+std::to_string(id(thumb).inflate_us())+
+              " draw "+std::to_string(ui.last_scene_ms);
             id(thumb).drop_camera_pixels();
           }
         id(last_frame_ms)=ui.last_work_us/1000;
@@ -2132,7 +2134,7 @@ interval:
       if(!printsphere::ui.policy.active() && id(auto_off).state && !id(auto_sleeping) && !id(touching) && now-id(last_touch_ms)>=300000 && id(lcd_backlight).current_values.is_on()) { id(auto_sleeping)=true; auto c=id(lcd_backlight).turn_off(); c.perform(); }
       if(!id(auto_off).state && id(auto_sleeping)) { id(auto_sleeping)=false; id(dimmed)=false; auto c=id(lcd_backlight).turn_on(); c.set_brightness(id(normal_brightness).state/100.0f); c.perform(); }
       if(!id(auto_dim).state && id(dimmed) && !id(auto_sleeping)) { id(dimmed)=false; id(auto_sleeping)=false; auto c=id(lcd_backlight).turn_on(); c.set_brightness(id(normal_brightness).state/100.0f); c.perform(); }
-- interval: 25ms
+- interval: 12ms
   then:
   - lambda: |-
       const int pg=id(page);const uint32_t now=millis();
@@ -2151,7 +2153,7 @@ interval:
       if(camera){
         if(!owner)schedule.reset_camera();
         if(owner&&id(image_ok)&&id(thumb).is_loaded())return;
-        if(!schedule.allow_camera(now,id(bambu_lan))){defer();return;}
+        if(!schedule.allow_camera(now,id(bambu_lan),printsphere::ui.view.direct_lan?9000U:18000U)){defer();return;}
       }
       const bool changed=!camera&&!raw.value(F::COVER_STAMP).empty()&&raw.value(F::COVER_STAMP)!=id(image_revision);
       if(owner&&!schedule.due(camera,id(image_ok),changed,now-id(image_last))){
@@ -2168,6 +2170,7 @@ interval:
       id(media_native)=live_native||(valid_native&&!camera);
       if(!id(media_native)&&!valid_proxy){id(media_reason)="No HA image URL";defer();return;}
       // Only the asynchronous RGB565 worker may start during live needle motion.
+      if(camera&&owner&&id(image_ok)&&!id(touching)&&!printsphere::ui.policy.active()&&!printsphere::ui.policy.pending()&&printsphere::ui.busy())return;
       if(!printsphere::ui.media_allowed(pg,id(media_native))||(id(previous_error)&&pg==0)||id(touching)||now-id(last_touch_ms)<${media_quiet_ms}){defer();return;}
       if(!id(media_need_network))id(media_acquire_started)=now;
       id(media_need_network)=true;id(bambu_lan).set_paused(true);
@@ -2183,7 +2186,7 @@ interval:
       id(thumb).set_resolution(pg==0?48:live_native?152:${media_resolution});
       if(id(media_native)?!id(thumb).can_start_native():!id(thumb).can_start()){id(media_reason)="Low memory; retry in 30s";defer(true);return;}
       id(image_ok)=false;id(image_busy)=true;id(image_page)=pg;id(image_profile)=profile;
-      id(image_revision)=id(media_revision);id(image_last)=now;id(media_reason)="Downloading";id(dirty)=true;
+      id(image_revision)=id(media_revision);id(image_last)=now;id(media_reason)="Downloading";if(!camera||!owner)id(dirty)=true;
       const bool started=id(media_native)?id(thumb).request_native(id(media_url)):id(thumb).request(id(media_url));
       if(!started){defer(true);id(image_busy)=false;id(media_reason)=id(thumb).status();id(dirty)=true;}
 

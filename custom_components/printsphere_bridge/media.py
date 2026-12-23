@@ -31,6 +31,16 @@ MAX_SOURCE_PIXELS = 16 * 1024 * 1024
 CONTENT_TYPE = "application/x-printsphere-rgb565"
 
 
+def deflate_camera(frame: bytes) -> bytes:
+    """PSZ1 has the same dimensions and CRC as PSR1, but a raw DEFLATE payload."""
+    if len(frame) != 29200 or frame[:8] != b"PSR1\x98\x00\x60\x00":
+        return frame
+    packed = zlib.compress(memoryview(frame)[16:], level=1, wbits=-15)
+    if len(packed) + 16 >= len(frame):
+        return frame
+    return b"PSZ1" + frame[4:8] + struct.pack("<I", len(packed)) + frame[12:16] + packed
+
+
 @dataclass(frozen=True, slots=True)
 class Thumbnail:
     """One bounded square image in HA and device-native representations."""
@@ -222,6 +232,8 @@ class NativeImageView(HomeAssistantView):
             raise web.HTTPServiceUnavailable(
                 text="Thumbnail source unavailable"
             ) from err
+        if camera_frame and request.headers.get("X-PrintSphere-Encoding") == "psz1":
+            body = await self.hass.async_add_executor_job(deflate_camera, body)
         return web.Response(
             body=body,
             content_type=CONTENT_TYPE,

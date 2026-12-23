@@ -609,7 +609,7 @@ class Runtime {
     if(!full_&&!policy.running()&&(dirty||force_||page!=shown_page)){
       // A changed target during the first live repaint must be captured before
       // its curve starts; the ordinary 200ms telemetry gap cannot delay it.
-      const uint32_t gap=handoff_priming_?0U:page!=shown_page?nav_gap_ms:data_gap_ms;
+      const uint32_t gap=(handoff_priming_||page==8)?0U:page!=shown_page?nav_gap_ms:data_gap_ms;
       if(force_||uint32_t(now-last_full_start_)>=gap){
         bool text_patch=page==0&&shown_page==0&&!force_&&
                         view.ceremony==Policy::Ceremony::NONE&&policy.kind()==Policy::Ceremony::NONE;

@@ -91,8 +91,9 @@ struct DirectSources {
   std::string profile_name()const{return name;}
 }sources;
 struct Policy {bool active_=false,pending_=false;bool active()const{return active_;}bool pending()const{return pending_;}};
-struct Snapshot {bool image_ready=false;uint32_t image_generation=0;std::string media_profile="H2C";};
+struct Snapshot {bool direct_lan=true;bool image_ready=false;uint32_t image_generation=0;std::string media_profile="H2C";};
 struct UI {bool ota=false,allowed=true;Policy policy;Snapshot view;mutable bool background_native=false;mutable int requested_page=-1;
+ bool busy() const{return false;}
  bool media_allowed(int pg,bool native=false)const{requested_page=pg;background_native=native;return allowed;}}ui;
 struct Settings {std::string ha_base_url="https://ha.example/";}printer_settings;
 bool ha_connected=true;
