@@ -554,7 +554,7 @@ bool StagedImage::start_native_worker_(const std::string &url) {
     if(native_job_->pixels){
       native_job_->allocated=frame_bytes;
       // Do not starve a TLS record or the worker stack to keep a large image.
-      if(heap_().largest<(secure_?20480U:8192U)){
+      if(heap_().largest<(secure_&&!native_job_->connection?20480U:8192U)){
         RAMAllocator<uint8_t>().deallocate(native_job_->pixels,frame_bytes);
         native_job_->pixels=nullptr;
         native_job_->allocated=0;
@@ -611,9 +611,21 @@ void StagedImage::native_worker_(void *argument) {
     // Do not negotiate compression unless a complete output buffer and the
     // ROM decoder workspace both fit. No compressed-frame allocation.
     std::unique_ptr<tinfl_decompressor> inflater;
-    if (live && job.allow_deflate && job.pixels && job.allocated==152*96*2 &&
-        heap_caps_get_free_size(MALLOC_CAP_8BIT)>sizeof(tinfl_decompressor)+job.reserve_bytes+(secure?(reused?16384U:24576U):6144U))
-      inflater.reset(new(std::nothrow) tinfl_decompressor);
+    // Recheck after the worker stack and client exist. At this point a
+    // warm socket needs no handshake buffer and the output fits even on
+    // heaps where there is no second 20 KiB contiguous allocation.
+    constexpr size_t frame_size=152*96*2;
+    const size_t guard=job.reserve_bytes+(secure?(reused?16384U:32768U):6144U);
+    if (live && job.allow_deflate && (reused || !secure)) {
+      if(!job.pixels && heap_caps_get_free_size(MALLOC_CAP_8BIT)>frame_size+guard+sizeof(tinfl_decompressor)){
+        job.pixels=RAMAllocator<uint8_t>().allocate(frame_size);
+        if(job.pixels)job.allocated=frame_size;
+      }
+      if(job.pixels && job.allocated==frame_size &&
+         heap_caps_get_free_size(MALLOC_CAP_8BIT)>guard+sizeof(tinfl_decompressor))
+        inflater.reset(new(std::nothrow) tinfl_decompressor);
+    }
+    job.path=(reused?10:0)+(inflater?3:job.pixels?2:1);
     if (live)esp_http_client_set_header(client,"X-PrintSphere-Encoding",inflater?"psz1":"identity");
 #endif
     esp_http_client_set_header(client, "Accept", "application/x-printsphere-rgb565");
@@ -774,7 +786,7 @@ void StagedImage::consume_native_worker_() {
     else warm_key_=native_job_->url.substr(0,native_job_->url.find("&after="));
   }
   if (!cancelled && !error) {
-    wire_bytes_=native_job_->wire_bytes;inflate_us_=native_job_->inflate_us;
+    path_=native_job_->path;wire_bytes_=native_job_->wire_bytes;inflate_us_=native_job_->inflate_us;
     wait_ms_=native_job_->wait_ms;rx_ms_=native_job_->rx_ms;
     frame_crc_=native_job_->frame_crc;
     native_pixels_ = native_job_->pixels;

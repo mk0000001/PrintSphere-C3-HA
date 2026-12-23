@@ -73,6 +73,7 @@ class StagedImage : public Component,
   const char *status() const { return status_; }
   void close_idle_camera();
   uint32_t wait_ms() const {return wait_ms_;}
+  uint32_t stream_path() const {return path_;}
   uint32_t wire_bytes() const {return wire_bytes_;}
   uint32_t inflate_us() const {return inflate_us_;}
   uint32_t rx_ms() const {return rx_ms_;}
@@ -117,7 +118,7 @@ class StagedImage : public Component,
   std::string warm_key_;
   struct NativeJob {
     void *connection{nullptr};
-    uint32_t wire_bytes{0},inflate_us{0};
+    uint32_t path{0},wire_bytes{0},inflate_us{0};
     bool allow_deflate{true};
     uint32_t frame_crc{0},wait_ms{0},rx_ms{0};
     std::string url;
@@ -144,7 +145,7 @@ class StagedImage : public Component,
   RAMUniquePtr<DecodedFrame> frame_;
   CallbackManager<void()> finished_, error_;
   std::array<uint8_t, 512> feed_{};
-  uint32_t wire_bytes_{0},inflate_us_{0},raw_until_{0};
+  uint32_t path_{0},wire_bytes_{0},inflate_us_{0},raw_until_{0};
   uint32_t frame_crc_{0},wait_ms_{0},rx_ms_{0};
   std::array<char, 64> status_text_{};
   size_t expected_bytes_{0}, consumed_{0};

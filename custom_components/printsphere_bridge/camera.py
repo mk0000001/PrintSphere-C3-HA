@@ -295,7 +295,7 @@ class LanCamera(Camera):
                 jpeg = bytes(buffer[start:end+2]) if start >= 0 and now >= next_convert else None
                 del buffer[:end+2]
                 if jpeg:
-                    next_convert = now + 0.095
+                    next_convert = now + 0.055
                     self._publish(await self.hass.async_add_executor_job(camera_square, jpeg, 152, True))
                     self._mode("MJPEG latest")
             raise ValueError("Stream ended")

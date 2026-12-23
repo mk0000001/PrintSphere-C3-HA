@@ -59,7 +59,17 @@ constexpr int camera_span() {
 constexpr int CAMERA_HEIGHT=camera_span();
 static_assert(CAMERA_HEIGHT==186,"Keep both camera status islands fixed");
 
+// Reuse the horizontal blend across adjacent scanlines, keyed by source
+// row parity. The tag is strip-local, so no pixels survive a frame change.
+// One cooperative renderer owns this scratch space. No extra task stack.
+struct CameraLines {
+  uint16_t rows[2][234];
+  uint16_t taps[234];
+};
 template<class Canvas>
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((optimize("O3")))
+#endif
 bool draw_media(Canvas &c,const uint8_t *src,int w,int h,
                 int cx,int cy,int box_w,int box_h,bool round) {
   if(!src||w<1||h<1||box_w<1||box_h<1)return false;
@@ -75,10 +85,36 @@ bool draw_media(Canvas &c,const uint8_t *src,int w,int h,
   if(xa>=xb||ya>=yb)return true;
   const int step=int((1LL<<32)/scale);
   auto sample=[&](int i){return uint16_t(src[i*2]|(uint16_t(src[i*2+1])<<8));};
+  static CameraLines cache;
+  const bool fast=wide&&w==152&&h==96&&box_w==234&&box_h==234;
+  int tags[2]={-1,-1};
+  if(fast){
+    for(int x=xa;x<xb;++x){
+      const int u=std::clamp(((w-1)<<15)+(2*(x-cx)+1)*step/2,0,(w-1)<<16);
+      cache.taps[x-xa]=u>>11;
+    }
+  }
+  auto scanline=[&](int offset){
+    const int row=offset/152, slot=row&1;
+    auto *dest=cache.rows[slot];
+    if(tags[slot]!=row){
+      tags[slot]=row;
+      for(int i=0;i<xb-xa;++i){
+        const unsigned tap=cache.taps[i];
+        const int idx=offset+(tap>>5);
+        // The fixed aperture samples only the inner 121 of 152 columns.
+        dest[i]=media_mix(sample(idx),sample(idx+1),tap&31);
+      }
+    }
+    return dest;
+  };
   for(int y=ya;y<yb;++y) {
     int dy=2*(y-cy)+1;
     const int v=std::clamp(((h-1)<<15)+dy*step/2,0,(h-1)<<16);
     const int j=(v>>16)*w,k=std::min(j+w,(h-1)*w);
+    if(fast&&std::abs(dy)>=CAMERA_HEIGHT)continue;
+    const auto *r0=fast?scanline(j):nullptr;
+    const auto *r1=fast?scanline(k):nullptr;
     auto *out=c.data565()+(y-c.y())*c.width()+xa-c.x();
     for(int x=xa;x<xb;++x,++out) {
       int dx=2*(x-cx)+1;
@@ -96,6 +132,12 @@ bool draw_media(Canvas &c,const uint8_t *src,int w,int h,
           const unsigned fade=(inset*32+9)/18;
           alpha=(fade*fade*(96-2*fade)+512)>>10;
         }
+      }
+      if(fast){
+        uint16_t p=media_mix(r0[x-xa],r1[x-xa],(v>>11)&31);
+        if(alpha<32)p=media_mix(0x0042,p,alpha);
+        *out=__builtin_bswap16(p);
+        continue;
       }
       const int u=std::clamp(((w-1)<<15)+dx*step/2,0,(w-1)<<16);
       const int a=u>>16,b=std::min(a+1,w-1);

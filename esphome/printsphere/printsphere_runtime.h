@@ -689,7 +689,7 @@ class Runtime {
         camera_patch_=page==8&&shown_page==8&&!force_&&view.linked&&old_linked&&
           old_profile==view.media_profile&&((view.image_loading&&(old_image_ready||old_image_loading))||
           (view.image_ready&&old_image_ready&&old_image_generation==view.image_generation));
-        band_index_=0;frame_rows_=strip_rows_;full_=true;
+        band_index_=0;frame_rows_=page==8?32U:strip_rows_;full_=true;
         full_started_=last_full_start_=now;scene_max_us_=0;
         dirty=false;force_=false;shown_page=-1;
       }
