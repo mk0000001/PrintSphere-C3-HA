@@ -237,7 +237,7 @@ class LanCamera(Camera):
             "ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp",
             "-analyzeduration", "250000", "-probesize", "65536", "-threads", "2",
             "-i", url, "-an", "-filter_threads", "1", "-vf",
-            "fps=5,crop='min(iw,ih*19/12)':'min(ih,iw*12/19)',scale=152:96:flags=lanczos",
+            "fps=15,crop='min(iw,ih*19/12)':'min(ih,iw*12/19)',scale=152:96:flags=lanczos",
             "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             limit=152*96*6)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from io import BytesIO
+import asyncio
 import secrets
 import struct
 import warnings
@@ -232,6 +233,11 @@ class NativeImageView(HomeAssistantView):
             raise web.HTTPServiceUnavailable(
                 text="Thumbnail source unavailable"
             ) from err
+        if (camera_frame and request.query.get("view") == "wide"
+                and hasattr(entity, "async_wide_frame")
+                and request.headers.get("X-PrintSphere-Stream") == "pss1"
+                and request.headers.get("X-PrintSphere-Encoding") == "psz1"):
+            return await self._stream(request, entity, body)
         if camera_frame and request.headers.get("X-PrintSphere-Encoding") == "psz1":
             body = await self.hass.async_add_executor_job(deflate_camera, body)
         return web.Response(
@@ -239,6 +245,35 @@ class NativeImageView(HomeAssistantView):
             content_type=CONTENT_TYPE,
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
+
+    async def _stream(self, request, entity, frame):
+        """Bound each burst and sample the producer's latest frame after backpressure."""
+        response = web.StreamResponse(headers={
+            "Content-Type": CONTENT_TYPE, "Cache-Control": "no-store, no-transform",
+            "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff",
+        })
+        await response.prepare(request)
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        try:
+            for index in range(10):
+                sent = loop.time()
+                packet = await self.hass.async_add_executor_job(deflate_camera, frame)
+                # PSZ1 / PSR1 terminates the burst. Only PSS1 promises another frame.
+                last = (index == 9 or sent - start >= 1.15 or packet[:4] != b"PSZ1")
+                async with asyncio.timeout(1.5):
+                    await response.write(packet if last else b"PSS1" + packet[4:])
+                if last:
+                    break
+                previous = str(int.from_bytes(frame[12:16], "little"))
+                await asyncio.sleep(max(0, sent + 0.077 - loop.time()))
+                if request.transport is None or request.transport.is_closing() or not entity.available:
+                    break
+                frame = await entity.async_wide_frame(previous)
+            await response.write_eof()
+        except (ConnectionError, TimeoutError, OSError, ValueError, HomeAssistantError):
+            response.force_close()
+        return response
 
 
 async def async_setup(hass: HomeAssistant) -> None:

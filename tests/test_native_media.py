@@ -226,6 +226,31 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.entity.async_added_to_hass()
         self.view = media.NativeImageView(self.hass)
 
+    async def test_stream_is_bounded_and_pixel_exact(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        frames = [media.pack_pixels(bytes([i*16,32,64])*(152*96),152,96) for i in range(10)]
+        sent = [frames[0]]
+        async def next_frame(previous):
+            self.assertEqual(previous, str(int.from_bytes(sent[-1][12:16], "little")))
+            sent.append(frames[len(sent)])
+            return sent[-1]
+        entity = types.SimpleNamespace(available=True,async_wide_frame=next_frame)
+        async def stream(request):
+            return await self.view._stream(request,entity,frames[0])
+        app=web.Application()
+        app.router.add_get("/",stream)
+        async with TestClient(TestServer(app)) as client:
+            async with client.get("/") as response:
+                self.assertEqual(response.headers.get("Transfer-Encoding"), "chunked")
+                for index, frame in enumerate(frames):
+                    header = await response.content.readexactly(16)
+                    self.assertEqual(header[:4], b"PSS1" if index<9 else b"PSZ1")
+                    self.assertEqual(header[4:8],frame[4:8])
+                    self.assertEqual(header[12:],frame[12:16])
+                    packet = await response.content.readexactly(int.from_bytes(header[8:12],"little"))
+                    self.assertEqual(zlib.decompress(packet,-15),frame[16:])
+                self.assertEqual(await response.content.read(), b"")
+
     async def test_idle_alert_cover(self):
         from tempfile import TemporaryDirectory
         key = "a1_123456789012345"

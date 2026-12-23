@@ -64,7 +64,7 @@ class StagedImage : public Component,
   void release();
   // The LCD retains the committed center. Return its RAM to TLS while the
   // HUD updates independently, preserving generation until the next request.
-  void drop_camera_pixels() { if (!busy() && native_pixels_) clear_frame_(); }
+  bool drop_camera_pixels();
   bool busy() const { return phase_ != Phase::IDLE; }
   bool is_loaded() const { return data_start_ != nullptr; }
   bool can_start() const;
@@ -73,6 +73,7 @@ class StagedImage : public Component,
   const char *status() const { return status_; }
   void close_idle_camera();
   uint32_t wait_ms() const {return wait_ms_;}
+  uint32_t prefetched() const {return ahead_;}
   uint32_t stream_path() const {return path_;}
   uint32_t wire_bytes() const {return wire_bytes_;}
   uint32_t inflate_us() const {return inflate_us_;}
@@ -126,6 +127,11 @@ class StagedImage : public Component,
     uint16_t resolution{128};
     size_t reserve_bytes{12288}, max_download_bytes{49152};
     std::atomic<bool> cancel{false}, done{false};
+    // Worker publishes pixels with release. The main loop returns ownership
+    // only after the last SPI strip. The worker may read ahead in between.
+    std::atomic<bool> ready{false};
+    bool presented{false};  // main loop only
+    uint32_t ahead{0};
     uint8_t *pixels{nullptr};
     size_t allocated{0};
     uint16_t width{0}, height{0}, source_bound{0}, chosen{0};
@@ -145,7 +151,7 @@ class StagedImage : public Component,
   RAMUniquePtr<DecodedFrame> frame_;
   CallbackManager<void()> finished_, error_;
   std::array<uint8_t, 512> feed_{};
-  uint32_t path_{0},wire_bytes_{0},inflate_us_{0},raw_until_{0};
+  uint32_t ahead_{0},path_{0},wire_bytes_{0},inflate_us_{0},raw_until_{0};
   uint32_t frame_crc_{0},wait_ms_{0},rx_ms_{0};
   std::array<char, 64> status_text_{};
   size_t expected_bytes_{0}, consumed_{0};

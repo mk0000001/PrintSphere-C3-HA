@@ -523,6 +523,18 @@ void StagedImage::native_loop_() {
   progressed_at_ = millis();
   if (expected_bytes_ && native_received_ == native_payload_) finish_native_();
 }
+bool StagedImage::drop_camera_pixels() {
+#if defined(USE_ESP32) || defined(PRINTSPHERE_NATIVE_WORKER_TEST)
+  if(native_job_ && native_job_->presented){
+    data_start_=nullptr; width_=height_=0;
+    native_job_->presented=false;
+    native_job_->ready.store(false,std::memory_order_release);
+    return true;
+  }
+#endif
+  if(!busy() && native_pixels_)clear_frame_();
+  return false;
+}
 bool StagedImage::network_idle() const {
 #if defined(USE_ESP32) || defined(PRINTSPHERE_NATIVE_WORKER_TEST)
   return !http_ && !native_job_ && !native_task_.is_created();
@@ -625,6 +637,7 @@ void StagedImage::native_worker_(void *argument) {
          heap_caps_get_free_size(MALLOC_CAP_8BIT)>guard+sizeof(tinfl_decompressor))
         inflater.reset(new(std::nothrow) tinfl_decompressor);
     }
+    if(live)esp_http_client_set_header(client,"X-PrintSphere-Stream",inflater?"pss1":"off");
     job.path=(reused?10:0)+(inflater?3:job.pixels?2:1);
     if (live)esp_http_client_set_header(client,"X-PrintSphere-Encoding",inflater?"psz1":"identity");
 #endif
@@ -665,13 +678,95 @@ void StagedImage::native_worker_(void *argument) {
       return -1;
     };
     uint8_t header[16];
-    size_t header_size = 0;
-    while (header_size < sizeof(header)) {
-      const int received = read(header + header_size, sizeof(header) - header_size);
-      if (received <= 0) return "Native image header truncated";
-      header_size += received;
+    auto next_header = [&]() {
+      size_t have=0;
+      while(have<sizeof(header)){
+        const int n=read(header+have,sizeof(header)-have);
+        if(n<=0)return false;
+        have+=n;
+      }
+      return true;
+    };
+    if(!next_header())return "Native image header truncated";
+#if defined(USE_ESP32) && defined(CONFIG_IDF_TARGET_ESP32C3)
+    if(!std::memcmp(header,"PSS1",4)){
+      if(!inflater || !live || length!=0 || !job.pixels || job.allocated!=frame_size)
+        return "Stream negotiation failed";
+      // Small compressed prefix only. TCP flow control holds the remainder.
+      std::unique_ptr<uint8_t[]> prefix;
+      size_t capacity=0;
+      for(size_t n:{8192U,4096U,2048U}){
+        if(heap_caps_get_free_size(MALLOC_CAP_8BIT)<guard+n)continue;
+        prefix.reset(new(std::nothrow) uint8_t[n]);
+        if(prefix){capacity=n;break;}
+      }
+      uint8_t block[1024];
+      job.path+=100;
+      for(unsigned index=0;index<10;++index){
+        const int64_t begin=esp_timer_get_time();
+        if(index && !next_header())return "Stream header truncated";
+        const bool more=!std::memcmp(header,"PSS1",4);
+        const bool raw=!std::memcmp(header,"PSR1",4);
+        const size_t size=le32(header+8);
+        if((!more && !raw && std::memcmp(header,"PSZ1",4)) ||
+           le16(header+4)!=152 || le16(header+6)!=96 ||
+           (raw?size!=frame_size:(!size || size>=frame_size)) ||
+           size+16>job.max_download_bytes || (more && index==9))
+          return "Invalid stream frame";
+        size_t ahead=0;
+        // While SPI is reading job.pixels, write only to private scratch.
+        auto *pending=prefix?prefix.get():block;
+        const size_t limit=std::min(size,capacity?capacity:sizeof(block));
+        while(!cancelled() && job.ready.load(std::memory_order_acquire)){
+          if(ahead<limit){
+            int got=read(pending+ahead,std::min(limit-ahead,sizeof(block)));
+            if(got<=0)return "Stream prefix truncated";
+            ahead+=got;
+          }else vTaskDelay(1);
+        }
+        if(cancelled())return "Image cancelled";
+        job.ahead=ahead;
+        job.wait_ms=(esp_timer_get_time()-begin)/1000;
+        job.frame_crc=le32(header+12);
+        job.wire_bytes=size+16;
+        job.inflate_us=0;
+        tinfl_init(inflater.get());
+        size_t received=0, written=0;
+        const int64_t decoding=esp_timer_get_time();
+        while(received<size){
+          const uint8_t *src=pending;
+          size_t chunk=ahead;
+          if(received || !ahead){
+            int got=read(block,std::min(size-received,sizeof(block)));
+            if(got<=0)return "Stream body truncated";
+            src=block;chunk=got;
+          }
+          received+=chunk;
+          if(raw){std::memcpy(job.pixels+written,src,chunk);written+=chunk;continue;}
+          size_t used=chunk, produced=frame_size-written;
+          const int64_t t=esp_timer_get_time();
+          auto state=tinfl_decompress(inflater.get(),src,&used,job.pixels,job.pixels+written,
+              &produced,TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF|(received<size?TINFL_FLAG_HAS_MORE_INPUT:0));
+          job.inflate_us+=esp_timer_get_time()-t;
+          if(used!=chunk || produced>frame_size-written ||
+             state!=(received<size?TINFL_STATUS_NEEDS_MORE_INPUT:TINFL_STATUS_DONE))
+            return "Stream inflate failed";
+          written+=produced;
+        }
+        if(written!=frame_size || (crc32_(0xFFFFFFFFU,job.pixels,frame_size)^0xFFFFFFFFU)!=job.frame_crc)
+          return "Stream CRC failed";
+        job.width=job.source_bound=job.chosen=152;job.height=96;
+        job.rx_ms=(esp_timer_get_time()-decoding)/1000;
+        if(!more){
+          uint8_t extra;
+          if(read(&extra,1)!=0)return "Stream trailing data";
+          return cancelled()?"Image cancelled":nullptr;
+        }
+        job.ready.store(true,std::memory_order_release);
+      }
+      return "Stream overrun";
     }
-
+#endif
     const uint16_t sw = le16(header + 4), sh = le16(header + 6);
     const size_t payload = le32(header + 8);
     const uint32_t expected_crc = le32(header + 12);
@@ -775,7 +870,22 @@ void StagedImage::native_worker_(void *argument) {
   for (;;) vTaskSuspend(nullptr);
 }
 void StagedImage::consume_native_worker_() {
-  if (!native_job_->done.load(std::memory_order_acquire)) return;
+  auto &job=*native_job_;
+  // Observe done first: the producer may fail reading the next packet
+  // while the LCD still owns the preceding one.
+  const bool done=job.done.load(std::memory_order_acquire);
+  if(!job.cancel.load(std::memory_order_acquire) && job.ready.load(std::memory_order_acquire)){
+    if(job.presented)return;
+    job.presented=true;
+    active_generation_=++generation_;
+    ahead_=job.ahead;path_=job.path;wire_bytes_=job.wire_bytes;inflate_us_=job.inflate_us;
+    wait_ms_=job.wait_ms;rx_ms_=job.rx_ms;frame_crc_=job.frame_crc;
+    data_start_=job.pixels;width_=chosen_resolution_=152;height_=96;
+    status_="Streaming 152x96";
+    finished_.call();
+    return;
+  }
+  if(!done)return;
   if (!native_task_.deallocate()) return;
   const bool cancelled = native_job_->cancel.load(std::memory_order_acquire) || active_generation_ != generation_;
   const char *error = native_job_->error;
@@ -786,6 +896,8 @@ void StagedImage::consume_native_worker_() {
     else warm_key_=native_job_->url.substr(0,native_job_->url.find("&after="));
   }
   if (!cancelled && !error) {
+    if(native_job_->path>=100)active_generation_=++generation_;
+    ahead_=native_job_->ahead;
     path_=native_job_->path;wire_bytes_=native_job_->wire_bytes;inflate_us_=native_job_->inflate_us;
     wait_ms_=native_job_->wait_ms;rx_ms_=native_job_->rx_ms;
     frame_crc_=native_job_->frame_crc;

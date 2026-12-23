@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.14.1
+# PrintSphere C3 HA 4.15.0
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
@@ -753,8 +753,10 @@ esphome:
             ++id(camera_commits);
             id(camera_info)=std::to_string(id(thumb).get_width())+"px "+std::to_string(millis()-id(image_last))+"ms wait "+std::to_string(id(thumb).wait_ms())+" rx "+std::to_string(id(thumb).rx_ms())+
               " bytes "+std::to_string(id(thumb).wire_bytes())+" unzip_us "+std::to_string(id(thumb).inflate_us())+
-              " draw "+std::to_string(ui.last_scene_ms)+" path "+std::to_string(id(thumb).stream_path());
-            id(thumb).drop_camera_pixels();
+              " draw "+std::to_string(ui.last_scene_ms)+" path "+std::to_string(id(thumb).stream_path())+" ahead "+std::to_string(id(thumb).prefetched());
+            if(id(thumb).drop_camera_pixels()){
+              id(image_busy)=true;id(image_ok)=false;id(image_last)=millis();
+            }
           }
         id(last_frame_ms)=ui.last_work_us/1000;
 esp32:

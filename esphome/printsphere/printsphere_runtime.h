@@ -623,6 +623,8 @@ class Runtime {
         const std::string old_progress=view.status.size()==19?view.status[3]:std::string();
         const std::string old_name=view.printer_name;
         const auto old_flags=view.flags;
+        const auto temp=[&](int i){return page==8&&view.status.size()==19?view.status[i]:std::string();};
+        const auto old_nozzle=temp(5),old_bed=temp(8);
         const bool old_linked=view.linked,old_holding=view.holding_live_data,old_blink=view.blink_on;
         capture(view);
         view.page=page;view.ceremony=policy.kind();view.blink_on=((now/500U)&1U)==0;
@@ -689,6 +691,14 @@ class Runtime {
         camera_patch_=page==8&&shown_page==8&&!force_&&view.linked&&old_linked&&
           old_profile==view.media_profile&&((view.image_loading&&(old_image_ready||old_image_loading))||
           (view.image_ready&&old_image_ready&&old_image_generation==view.image_generation));
+        // The fixed camera aperture occupies exactly rows 27..212.
+        // Retain the caps only when all visible HUD values are unchanged.
+        camera_only_=page==8&&shown_page==8&&!camera_patch_&&!force_&&
+          view.linked&&old_linked&&old_profile==view.media_profile&&view.image_ready&&
+          old_image_ready&&old_name==view.printer_name&&old_ready==view.ready&&
+          view.status.size()==19&&old_status==view.status[1]&&old_progress==view.status[3]&&
+          old_nozzle==temp(5)&&old_bed==temp(8)&&old_download==view.download&&
+          same_flags_(old_flags,view.flags)&&(!blink_sensitive||old_blink==view.blink_on);
         band_index_=0;frame_rows_=page==8?32U:strip_rows_;full_=true;
         full_started_=last_full_start_=now;scene_max_us_=0;
         dirty=false;force_=false;shown_page=-1;
@@ -696,7 +706,7 @@ class Runtime {
     }
     if(full_){
       fast_loop_.start();
-      const unsigned bands=camera_patch_?6U:home_text_patch_?(home_bottom_only_?1U:3U):(240U+frame_rows_-1U)/frame_rows_;
+      const unsigned bands=(camera_patch_||camera_only_)?6U:home_text_patch_?(home_bottom_only_?1U:3U):(240U+frame_rows_-1U)/frame_rows_;
       const unsigned max_burst=touch?1U:2U;
       unsigned sent=0;
       do {
@@ -708,8 +718,8 @@ class Runtime {
           transmit_(display,wells[home_bottom_only_?2U:band_index_]);
         }else{
           const unsigned band=center_band_(band_index_,bands);
-          const int y=band*frame_rows_;
-          const int rows=std::min<int>(frame_rows_,240-y);
+          const int y=camera_only_?27+band*31:band*frame_rows_;
+          const int rows=camera_only_?31:std::min<int>(frame_rows_,240-y);
           transmit_(display,{0,y,240,rows});
         }
         scene_max_us_=std::max(scene_max_us_,last_work_us);
@@ -880,7 +890,7 @@ class Runtime {
   bool handoff_priming_{false};
   float handoff_origin_{0};
   esphome::HighFrequencyLoopRequester fast_loop_;
-  bool camera_patch_{false};
+  bool camera_patch_{false},camera_only_{false};
   bool full_{false},force_{true},home_text_patch_{false},home_bottom_only_{false};
   unsigned band_index_{0},strip_rows_{32},frame_rows_{32};
   uint32_t full_started_{0},last_full_start_{0},scene_max_us_{0};
