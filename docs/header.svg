@@ -1,20 +1,75 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 240" width="960" height="240">
-<title>PrintSphere C3 for Home Assistant</title>
-<rect width="960" height="240" rx="26" fill="#0b1d33"/>
-<g transform="translate(54 56)">
-<circle cx="64" cy="64" r="64" fill="#0b1d33"/>
-<path fill="#f6fbff" d="M44 17h40v12H44zm-4 18h48L70 55H58z"/>
-<path fill="#41efcb" d="M18 61Q64 81 110 61Q110 69 108 75Q64 94 20 75Q18 69 18 61Z"/>
-<path fill="#31c6ef" d="M24 84Q64 99 104 84Q99 94 90 100Q64 109 38 100Q29 94 24 84Z"/>
-<circle cx="64" cy="64" r="67" fill="none" stroke="#29455e" stroke-width="3"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="430" viewBox="0 0 1200 430">
+<title>PrintSphere C3 — Home Assistant and ESPHome</title>
+<defs>
+ <linearGradient id="bg" x2="1" y2=".5"><stop stop-color="#f7f8fa"/><stop offset="1" stop-color="#e3e7ed"/></linearGradient>
+ <linearGradient id="case" x2=".3" y2="1"><stop stop-color="white"/><stop offset=".38" stop-color="#fafbff"/><stop offset=".8" stop-color="#d1d5df"/><stop offset="1" stop-color="#a9b0bd"/></linearGradient>
+ <linearGradient id="rim" x2=".7" y2="1"><stop stop-color="#aeb4bd"/><stop offset=".22" stop-color="#2d3037"/><stop offset=".7" stop-color="#08090e"/><stop offset="1" stop-color="#555964"/></linearGradient>
+ <linearGradient id="glass" x2=".32" y2="1"><stop stop-color="#263043"/><stop offset=".38" stop-color="#0a101e"/><stop offset="1" stop-color="#020509"/></linearGradient>
+ <linearGradient id="pla"><stop stop-color="#063bb7"/><stop offset=".13" stop-color="#187aff"/><stop offset=".32" stop-color="#7be6ff"/><stop offset=".55" stop-color="#2698ff"/><stop offset=".8" stop-color="#113fd5"/><stop offset="1" stop-color="#061f73"/></linearGradient>
+ <filter id="shadow" x="-70%" y="-90%" width="240%" height="280%"><feGaussianBlur stdDeviation="14"/></filter>
+</defs>
+<rect width="1200" height="430" rx="28" fill="url(#bg)"/>
+<g transform="translate(78 79) scale(.43)"><rect width="128" height="128" rx="35" fill="#1255ef"/>
+<path d="M37 99V60a29 29 0 1 1 29 29h-6" fill="none" stroke="white" stroke-width="15" stroke-linecap="round"/>
+<path d="M53 50h26v10L69 71h-6L53 60Z" fill="white"/></g>
+<g font-family="Segoe UI, sans-serif" fill="#101114">
+<text x="75" y="224" font-weight="700" font-size="76" letter-spacing="-3.8">PrintSphere<tspan dx="15">C3</tspan></text>
+<text x="80" y="279" font-weight="500" font-size="29" letter-spacing="-1" font-family="Malgun Gothic, sans-serif">3D 프린터를 한눈에</text>
+<text x="81" y="348" fill="#505765" font-size="20" font-weight="600">Home Assistant  ·  ESPHome</text>
 </g>
-<g font-family="Segoe UI, sans-serif">
-<text x="222" y="133" font-size="76" font-weight="700" letter-spacing="-3" fill="#f6fbff">PrintSphere<tspan dx="14" fill="#41efcb"> C3</tspan></text>
-<text x="226" y="176" font-size="21" font-weight="500" letter-spacing="2" fill="#b4d1e5">ESPHome  /  Home Assistant</text>
+<g transform="translate(898 208)">
+<ellipse cx="23" cy="168" rx="172" ry="17" fill="#1b2540" opacity=".35" filter="url(#shadow)"/>
+<ellipse cx="44" cy="33" rx="167" ry="153" fill="#283551" opacity=".29" filter="url(#shadow)"/>
+<circle cy="5" r="186" fill="#b3bbc7"/>
+<circle r="186" fill="url(#case)" stroke="#fff" stroke-width="1.6"/>
+<circle r="166" fill="url(#rim)"/><circle r="162" fill="#05070d"/>
+<circle r="154" fill="url(#glass)"/>
+<circle r="146" fill="none" stroke="#202d40" stroke-width="4"/>
+<circle r="146" fill="none" stroke="#3e97ff" stroke-width="4" stroke-linecap="round" stroke-dasharray="623.8 920" transform="rotate(-90)"/>
+<g fill="white" text-anchor="middle" font-family="Segoe UI, sans-serif">
+<text y="-96" font-size="19" font-weight="600">Printer 01</text>
+<text y="-74" font-size="14" fill="#67d9ff" font-weight="700" letter-spacing="2">PRINTING</text>
+<g transform="translate(0 -9)">
+<ellipse cy="46.00" rx="52.00" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="43.45" rx="51.10" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="40.90" rx="49.64" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="38.35" rx="47.64" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="35.80" rx="45.17" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="33.25" rx="42.33" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="30.70" rx="39.21" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="28.15" rx="35.93" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="25.60" rx="32.62" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="23.05" rx="29.39" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="20.50" rx="26.37" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="17.95" rx="23.69" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="15.40" rx="21.43" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="12.85" rx="19.70" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="10.30" rx="18.55" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="7.75" rx="18.03" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="5.20" rx="18.17" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="2.65" rx="18.95" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="0.10" rx="20.34" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-2.45" rx="22.29" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-5.00" rx="24.73" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-7.55" rx="27.54" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-10.10" rx="30.64" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-12.65" rx="33.88" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-15.20" rx="37.16" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-17.75" rx="40.34" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-20.30" rx="43.31" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-22.85" rx="45.95" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-25.40" rx="48.17" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-27.95" rx="49.90" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-30.50" rx="51.08" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-33.05" rx="51.68" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-35.60" rx="51.69" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-38.15" rx="51.13" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-40.70" rx="50.05" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-43.25" rx="48.51" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-45.80" rx="46.59" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-48.35" rx="44.40" ry="9.5" fill="url(#pla)" stroke="#12269f" stroke-opacity=".48" stroke-width=".8"/>
+<ellipse cy="-48.35" rx="33" ry="6" fill="#0b2c86"/>
 </g>
-<g fill="none" stroke-width="12" stroke-linecap="round">
-<circle cx="956" cy="120" r="176" stroke="#15334b"/>
-<circle cx="956" cy="120" r="143" stroke="#204762"/>
-<path d="M854 79a110 110 0 0 0 63 144" stroke="#31c6ef"/>
-<path d="M917 54a77 77 0 0 0 0 132" stroke="#41efcb"/>
-</g></svg>
+<text y="91" font-size="49" font-weight="700" letter-spacing="-2">68%</text>
+<text y="117" font-size="15" fill="#cbdaed">1 h 24 min</text>
+</g></g></svg>

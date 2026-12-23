@@ -24,11 +24,11 @@ template<class Canvas>
 void media_hud(Canvas &c) {
   for(int y=c.y();y<c.y()+c.height();++y){
     const bool upper=y<120;
-    if(y<9 || (y>43 && y<178) || y>232)continue;
+    if(y<9 || (y>50 && y<178) || y>232)continue;
     for(int x=std::max(54,c.x());x<std::min(186,c.x()+c.width());++x){
       const int dx=2*x-239;
       if(dx*dx+(2*y-239)*(2*y-239)>222*222)continue;
-      const int inside=(upper?42-y:y-180)*4-shoulder(dx)-dx*dx/480;
+      const int inside=(upper?50-y:y-180)*4-shoulder(std::max(0,std::abs(dx)-16))-dx*dx/650;
       if(inside<0)continue;
       auto &v=c.data565()[(y-c.y())*c.width()+x-c.x()];
       if(inside>=8)v=0x4200;

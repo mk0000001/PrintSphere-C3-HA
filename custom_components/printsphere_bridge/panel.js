@@ -6,7 +6,7 @@ class PrintSpherePanel extends HTMLElement {
         :host{display:block;overflow:auto;height:100%;background:var(--primary-background-color);color:var(--primary-text-color)}
         main{max-width:1120px;margin:auto;padding:20px}
         header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-        h1{font-size:22px;margin:8px 0}small{color:var(--secondary-text-color)}
+        h1{font-size:23px;letter-spacing:-.8px;font-weight:700;margin:8px 0}small{color:var(--secondary-text-color)}
         input,select,button{font:inherit;color:inherit;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:12px;padding:12px;max-width:100%;box-sizing:border-box}
         select{flex:1;min-width:160px}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:8px}
         button{text-align:left;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere}
@@ -18,11 +18,9 @@ class PrintSpherePanel extends HTMLElement {
         .media b{margin-left:auto;font-size:13px}
       </style>
       <main><header><ha-menu-button></ha-menu-button><svg role="img" aria-label="PrintSphere C3" viewBox="0 0 128 128" width="38" height="38">
-<circle cx="64" cy="64" r="64" fill="#0b1d33"/>
-<path fill="#f6fbff" d="M44 17h40v12H44zm-4 18h48L70 55H58z"/>
-<path fill="#41efcb" d="M18 61Q64 81 110 61Q110 69 108 75Q64 94 20 75Q18 69 18 61Z"/>
-<path fill="#31c6ef" d="M24 84Q64 99 104 84Q99 94 90 100Q64 109 38 100Q29 94 24 84Z"/>
-</svg><h1>PrintSphere</h1><select aria-label="프린터"></select>
+<rect width="128" height="128" rx="35" fill="#1255ef"/>
+<path d="M37 99V60a29 29 0 1 1 29 29h-6" fill="none" stroke="white" stroke-width="15" stroke-linecap="round"/>
+<path d="M53 50h26v10L69 71h-6L53 60Z" fill="white"/></svg><h1>PrintSphere</h1><select aria-label="프린터"></select>
       <input type="search" placeholder="기능 또는 엔터티 검색"><button>새로고침</button></header>
       <nav aria-label="표시 항목"><button data-tab="all" aria-pressed="true">전체</button><button data-tab="camera" aria-pressed="false">카메라</button><button data-tab="cover" aria-pressed="false">커버 이미지</button></nav>
       <p role="status">프린터를 불러오는 중입니다.</p><div></div></main>`;

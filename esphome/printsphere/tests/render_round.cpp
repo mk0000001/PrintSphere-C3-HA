@@ -78,7 +78,7 @@ int main(){
       for(auto mask:{icon14_error,icon14_load,icon14_heat,icon14_home,icon14_download}){
         for(int y=0;y<16;y++)for(int i=0;i<16;i++){
           int alpha=mask[y*14/16*14+i*14/16];
-          auto &q=baseline[((mode?188:159)+y)*240+x+i];
+          auto &q=baseline[((mode?185:159)+y)*240+x+i];
           uint16_t p=media_mix(__builtin_bswap16(q),x==112?0xfd46:mode?0x536f:0x21e8,alpha*32/15);
           q=__builtin_bswap16(p);
         }x+=16;

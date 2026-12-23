@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.13.6
+# PrintSphere C3 HA 4.13.7
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
@@ -539,22 +539,22 @@ esphome:
               }
             }
             printsphere::media_hud(it);
-            if(it.intersects(0,0,240,38)){
-              fitted(120,16,id(f_small),printsphere::ui.view.printer_name.c_str(),white,bg,78,18);
-              fitted(70,25,id(f_small),"<",white,bg,16,18);
-              fitted(170,25,id(f_small),">",white,bg,16,18);
+            if(it.intersects(0,0,240,49)){
+              fitted(120,22,id(f_small),printsphere::ui.view.printer_name.c_str(),white,bg,78,18);
+              fitted(70,31,id(f_small),"<",white,bg,16,18);
+              fitted(170,31,id(f_small),">",white,bg,16,18);
               const char *label=ready?status:"WAIT";
               if(p_ok)snprintf(buf,sizeof(buf),"%.14s  %d%%",label,progress);
               else snprintf(buf,sizeof(buf),"%.16s",label);
-              fitted(120,31,id(f_tiny),buf,accent,bg,92,14);
+              fitted(120,39,id(f_tiny),buf,accent,bg,92,14);
             }
-            if(it.intersects(0,188,240,52)){
-              printsphere::lamps(it,printsphere::ui.view,196,true);
+            if(it.intersects(0,183,240,57)){
+              printsphere::lamps(it,printsphere::ui.view,193,true);
               const float nt=ready?num(get(5)):NAN,bt=ready?num(get(8)):NAN;
               if(std::isfinite(nt))snprintf(a,sizeof(a),"%.0f",nt);else strcpy(a,"--");
               if(std::isfinite(bt))snprintf(b,sizeof(b),"%.0f",bt);else strcpy(b,"--");
               snprintf(buf,sizeof(buf),"N%.4s  B%.4s C",a,b);
-              fitted(120,210,id(f_tiny),buf,muted,bg,104,14);
+              fitted(120,213,id(f_tiny),buf,muted,bg,104,14);
             }
           }else if(pg==9){
             mid(120,49,"HMS / ERRORS",accent);const auto &q=printsphere::ui.view.errors;
@@ -603,7 +603,7 @@ esphome:
           }
           if(!printsphere::ui.view.notice.empty() && (pg==10||pg==11))text(120,185,printsphere::ui.view.notice.c_str(),white);
           const bool compact_footer=pg==0||pg==7||pg==8;
-          const int footer=compact_footer?225:207; const int left=compact_footer?96:86, right=compact_footer?144:154;
+          const int footer=(pg==7||pg==8)?228:compact_footer?225:207; const int left=compact_footer?96:86, right=compact_footer?144:154;
           if(it.intersects(left-9,footer-10,right-left+18,20)){
             auto footer_font=compact_footer?id(f_tiny):id(f_small); fitted(left,footer,footer_font,"<",muted,bg,16,18);if(pg==7||pg==8)strcpy(buf,pg==7?"COVER":"CAM");else snprintf(buf,sizeof(buf),"%d/%d",section_index+1,section_count);fitted(120,footer,footer_font,buf,muted,bg,35,18);fitted(right,footer,footer_font,">",muted,bg,16,18);
           }
