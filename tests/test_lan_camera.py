@@ -20,6 +20,39 @@ lan = importlib.import_module("bridge_flow_test_package.camera")
 
 
 class CameraTests(unittest.IsolatedAsyncioTestCase):
+    async def test_moonraker_latest_frame(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import time
+        camera = lan.LanCamera("entry", 4, {"backend": 1, "enabled": True,
+                                           "camera_entity": "camera.q2"})
+        camera._moon_camera = lambda: SimpleNamespace(_mjpeg_url="http://printer.local/webcam/")
+        camera.hass = SimpleNamespace(async_add_executor_job=asyncio.to_thread)
+        camera._watch_until = time.monotonic()+3
+        class Stream:
+            status, content_type = 200, "multipart/x-mixed-replace"
+            async def __aenter__(self):
+                self.content = self
+                return self
+            async def __aexit__(self, *args):
+                pass
+            async def iter_any(self):
+                yield b"headers\r\n\xff"
+                yield b"\xd8old\xff\xd9\r\n\xff\xd8fresh\xff\xd9"
+                camera._watch_until = 0
+                yield b"end"
+        def convert(data, size, wide):
+            self.assertEqual((data, size, wide), (b"\xff\xd8fresh\xff\xd9", 152, True))
+            return bytes(29200)
+        with patch.dict(sys.modules, {
+            "bridge_flow_test_package.media": SimpleNamespace(camera_square=convert),
+            "homeassistant.helpers.aiohttp_client": SimpleNamespace(
+                async_get_clientsession=lambda hass: SimpleNamespace(get=lambda *a, **k: Stream()))
+        }):
+            await camera._moon_stream()
+            self.assertEqual(camera._transport, "MJPEG latest")
+            self.assertEqual(len(camera._latest[2]), 29200)
+
     async def test_continuous_reader(self):
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, Mock, patch

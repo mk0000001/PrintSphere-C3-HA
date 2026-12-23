@@ -38,7 +38,7 @@ class DisplaySchedule {
   }
   static bool due(bool camera,bool ok,bool changed,uint32_t elapsed){
     if(!ok)return elapsed>=(camera?1500U:30000U);
-    return elapsed>=(camera?250U:changed?2000U:60000U);
+    return elapsed>=(camera?125U:changed?2000U:60000U);
   }
  private:
   enum Phase {Idle, Frames, Telemetry};

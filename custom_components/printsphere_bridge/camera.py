@@ -50,6 +50,8 @@ class LanCamera(Camera):
             if profile.get("backend") == 1 and profile.get("enabled")
             else None
         )
+        self._moon = (profile.get("camera_entity", "") if not self._creality
+                      and profile.get("enabled") and profile.get("backend") == 1 else "")
         self._jpeg = bool(not self._creality and profile.get("jpeg_camera", False))
         self._lock = asyncio.Lock()
         self._cached = None
@@ -63,7 +65,7 @@ class LanCamera(Camera):
         self._latest = None
         self._ready = asyncio.Event()
         self._stopped = False
-        if self._jpeg or self._creality:
+        if self._jpeg or self._creality or self._moon:
             self._attr_supported_features = CameraEntityFeature(0)
         self._attr_unique_id = f"{entry_id}_p{slot}_lan"
         self._attr_name = f"PrintSphere P{slot} LAN"
@@ -74,7 +76,7 @@ class LanCamera(Camera):
             and profile.get("host")
             and profile.get("access_code")
         )
-        if self._creality:
+        if self._creality or self._moon:
             self._attr_available = True
         self._profile = profile if self._attr_available else {}
 
@@ -82,10 +84,10 @@ class LanCamera(Camera):
     def extra_state_attributes(self):
         return {
             "printsphere_source": self._profile.get("camera_entity", "")
-            if self._creality
+            if self._creality or self._moon
             else "",
             "display_transport": self._transport,
-            "printsphere_mode": "Creality WebRTC"
+            "printsphere_mode": "Moonraker" if self._moon else "Creality WebRTC"
             if self._creality
             else "Bambu JPEG"
             if self._jpeg
@@ -96,7 +98,41 @@ class LanCamera(Camera):
     def use_stream_for_stills(self):
         return False
 
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if self._moon:
+            from homeassistant.helpers import entity_registry as er
+            from homeassistant.helpers.event import async_track_state_change_event
+            from homeassistant.core import callback
+            from .media import MOON_RELAYS
+
+            @callback
+            def refresh(event=None):
+                record = er.async_get(self.hass).async_get(self._moon)
+                state = self.hass.states.get(self._moon)
+                self._attr_available = bool(record and record.platform == "moonraker"
+                                            and state and state.state not in ("unavailable", "unknown"))
+                if event is not None:
+                    self.async_write_ha_state()
+
+            refresh()
+            self.async_on_remove(async_track_state_change_event(self.hass, self._moon, refresh))
+            self.hass.data.setdefault(MOON_RELAYS, {})[self._moon] = self
+
+    def _moon_camera(self):
+        from homeassistant.components.camera.helper import get_camera_from_entity_id
+        if not self.available:
+            raise ValueError("Moonraker camera unavailable")
+        return get_camera_from_entity_id(self.hass, self._moon)
+
+    async def handle_async_mjpeg_stream(self, request):
+        if self._moon:
+            return await self._moon_camera().handle_async_mjpeg_stream(request)
+        return await super().handle_async_mjpeg_stream(request)
+
     async def stream_source(self):
+        if self._moon:
+            return None
         if self._creality:
             from .creality import stream_url
 
@@ -228,11 +264,53 @@ class LanCamera(Camera):
                         pass
                 await proc.communicate()
 
+    async def _moon_stream(self):
+        """Drain the original MJPEG continuously. Convert at most one latest JPEG at a time."""
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+        from .media import camera_square
+        from aiohttp import ClientTimeout
+        from yarl import URL
+
+        url = URL(self._moon_camera()._mjpeg_url)
+        if url.scheme not in ("http", "https") or url.user or url.password:
+            raise ValueError("Use HA snapshot")
+        session = async_get_clientsession(self.hass)
+        timeout = ClientTimeout(total=None, sock_connect=3, sock_read=3)
+        async with session.get(url, timeout=timeout, allow_redirects=False) as response:
+            if response.status != 200 or "multipart" not in response.content_type:
+                raise ValueError("MJPEG unavailable")
+            buffer = bytearray()
+            next_convert = 0
+            async for chunk in response.content.iter_any():
+                now = time.monotonic()
+                if self._stopped or now >= self._watch_until:
+                    return
+                buffer.extend(chunk)
+                if len(buffer) > 4194304:
+                    raise ValueError("MJPEG oversized")
+                end = buffer.rfind(b"\xff\xd9")
+                if end < 0:
+                    continue
+                start = buffer.rfind(b"\xff\xd8", 0, end)
+                jpeg = bytes(buffer[start:end+2]) if start >= 0 and now >= next_convert else None
+                del buffer[:end+2]
+                if jpeg:
+                    next_convert = now + 0.095
+                    self._publish(await self.hass.async_add_executor_job(camera_square, jpeg, 152, True))
+                    self._mode("MJPEG latest")
+            raise ValueError("Stream ended")
+
     async def _produce(self):
         from .media import camera_square
         last = None
         try:
-            if not self._jpeg:
+            if self._moon:
+                try:
+                    await self._moon_stream()
+                    return
+                except Exception as err:
+                    self._mode("snapshot " + type(err).__name__)
+            elif not self._jpeg:
                 try:
                     await self._continuous()
                     return
@@ -266,6 +344,8 @@ class LanCamera(Camera):
             self._mode("idle")
 
     async def async_camera_image(self, width=None, height=None):
+        if self._moon:
+            return await self._moon_camera().async_camera_image(width=width, height=height)
         if not self._jpeg:
             # Never hand Creality signaling URLs to the HA HLS/PyAV worker.
             async with self._lock:
@@ -330,6 +410,11 @@ class LanCamera(Camera):
             return self._cached if time.monotonic() < self._expires else None
 
     async def async_will_remove_from_hass(self):
+        if self._moon:
+            from .media import MOON_RELAYS
+            relays = self.hass.data.get(MOON_RELAYS, {})
+            if relays.get(self._moon) is self:
+                relays.pop(self._moon)
         self._stopped = True
         self._ready.set()
         if self._pump:

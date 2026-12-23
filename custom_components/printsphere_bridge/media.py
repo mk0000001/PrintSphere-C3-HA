@@ -22,6 +22,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 DATA_KEY = "_printsphere_bridge_native_images"
+MOON_RELAYS = "_printsphere_moon_relays"
 REGISTERED_KEY = "_printsphere_bridge_native_view_registered"
 NATIVE_PREFIX = "/api/printsphere_bridge/rgb565/"
 SIZES = (48, 64, 96, 128)
@@ -197,6 +198,10 @@ class NativeImageView(HomeAssistantView):
             raise web.HTTPBadRequest(text="Unsupported thumbnail size") from err
         if size not in ((152,) if camera_frame else SIZES):
             raise web.HTTPBadRequest(text="Unsupported thumbnail size")
+        if camera_frame and request.query.get("view") == "wide":
+            relay = self.hass.data.get(MOON_RELAYS, {}).get(entity_id)
+            if relay is not None and relay.available:
+                entity = relay
         if not entity.available:
             raise web.HTTPServiceUnavailable(text="Thumbnail source unavailable")
         try:

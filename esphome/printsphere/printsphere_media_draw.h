@@ -14,6 +14,32 @@ inline uint16_t media_mix(uint16_t a,uint16_t b,unsigned t) {
   return uint16_t(v|(v>>16));
 }
 
+// Distance from the centre shelf into its curved shoulders, in quarter pixels.
+inline int shoulder(int dx) {
+  const int u=std::clamp(std::abs(dx)-62,0,68);
+  return (u*u*(204-2*u)*104+157216)/314432;
+}
+
+template<class Canvas>
+void media_hud(Canvas &c) {
+  for(int y=c.y();y<c.y()+c.height();++y){
+    const bool upper=y<120;
+    if(y<9 || (y>43 && y<178) || y>232)continue;
+    for(int x=std::max(54,c.x());x<std::min(186,c.x()+c.width());++x){
+      const int dx=2*x-239;
+      if(dx*dx+(2*y-239)*(2*y-239)>222*222)continue;
+      const int inside=(upper?42-y:y-180)*4-shoulder(dx)-dx*dx/480;
+      if(inside<0)continue;
+      auto &v=c.data565()[(y-c.y())*c.width()+x-c.x()];
+      if(inside>=8)v=0x4200;
+      else {
+        const uint16_t p=media_mix(__builtin_bswap16(v),0x0042,inside*4);
+        v=__builtin_bswap16(p);
+      }
+    }
+  }
+}
+
 template<class Canvas>
 bool draw_media(Canvas &c,const uint8_t *src,int w,int h,
                 int cx,int cy,int box_w,int box_h,bool round) {
@@ -42,10 +68,10 @@ bool draw_media(Canvas &c,const uint8_t *src,int w,int h,
       unsigned alpha=32;
       if(round){
         // Open toward the rim on both sides. Stay inside the wide frame.
-        const int inset=(box_h-std::abs(dy))*2-224+std::min(52,dx*dx/700);
+        const int inset=(box_h-std::abs(dy))*2-214+std::min(42,shoulder(dx)/2+dx*dx/750);
         if(inset<=0){*out=0x4200;continue;}
-        if(inset<44){
-          const unsigned v=(inset*32+22)/44;
+        if(inset<27){
+          const unsigned v=(inset*32+13)/27;
           alpha=(v*v*(96-2*v)+512)>>10;
         }
       }

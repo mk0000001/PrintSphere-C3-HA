@@ -126,6 +126,9 @@ class PrintSpherePanel extends HTMLElement {
       row.title=id;row.append(document.createTextNode(title),document.createElement("b"));
       if(media){
         row.className="media";row.dataset.media=media;
+        if(media==="camera" && state?.attributes.printsphere_mode==="Moonraker"){
+          row.firstChild.textContent=title+" · "+(this.h.states[state.attributes.printsphere_source]?.attributes.friendly_name||"Moonraker");
+        }
         if(media==="cover"){
           const preview=document.createElement("img");
           preview.alt="";preview.loading="lazy";preview.className="preview";

@@ -25,7 +25,7 @@ int main(){
     }
     assert(dst.data[55*240+120]==0x4200);
     assert(dst.data[55*240+200]!=0x4200);
-    assert(dst.data[188*240+173]==0x4200);
+    assert(dst.data[188*240+160]==0x4200);
   }
   for(int mode=0;mode<3;++mode){
     bool cam=mode==2;
@@ -68,13 +68,10 @@ int main(){
           while(x<240){int run=*p++;std::fill_n(s.data565()+(y-top)*240+x,run>>8,bg.palette[run&255]);x+=run>>8;}
         }
         assert(draw_media(s,rgb.data(),w,h,120,cam?120:mode?113:126,cam?234:mode?156:76,cam?234:mode?150:64,cam));
+        if(mode)media_hud(s);
         result.insert(result.end(),s.data.begin(),s.data.end());
       }
       if(rows==240)baseline=result;else assert(result==baseline);
-    }
-    if(mode&&!cam){
-      for(int y=9;y<38;y++)for(int x=55;x<185;x++)baseline[y*240+x]=0x4200;
-      for(int y=188;y<233;y++)for(int x=66;x<174;x++)baseline[y*240+x]=0x4200;
     }
     {
       int x=80;
@@ -90,7 +87,7 @@ int main(){
     std::ofstream out("previews/round/"+std::to_string(mode)+".rgb",std::ios::binary);
     for(auto pixel:baseline){
       auto p=__builtin_bswap16(pixel);
-      out.put((p&31)*255/31);out.put(((p>>5)&63)*255/63);out.put((p>>11)*255/31);
+      out.put((p>>11)*255/31);out.put(((p>>5)&63)*255/63);out.put((p&31)*255/31);
     }
   }
 }
