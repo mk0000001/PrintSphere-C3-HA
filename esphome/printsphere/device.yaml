@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.13.1
+# PrintSphere C3 HA 4.13.3
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
@@ -429,10 +429,10 @@ esphome:
             left_active=active_side=="left"||active_side=="l";
             right_active=active_side=="right"||active_side=="r";
           }
-          static const int8_t sections[]={0,1,2,6,7,9,10,11,12};
+          static const int8_t sections[]={0,1,2,6,7,8,9,10,11,12};
           constexpr int section_count=sizeof(sections)/sizeof(sections[0]);
           int section_index=0;
-          for(int i=0;i<section_count;i++) if(sections[i]==(pg==8?7:pg)) section_index=i;
+          for(int i=0;i<section_count;i++) if(sections[i]==pg) section_index=i;
           printsphere::backdrop(it,pg==0);
           const bool ceremony=printsphere::ui.view.ceremony!=printsphere::Policy::Ceremony::NONE;
           if(pg==0 && (ceremony||(p_ok&&job))) {
@@ -534,7 +534,7 @@ esphome:
                 printsphere::draw_media(it,id(thumb).get_data_start(),id(thumb).get_width(),id(thumb).get_height(),
                                       120,camera_view?120:113,camera_view?234:156,camera_view?234:150,camera_view);
               }else{
-                text(120,108,id(image_busy)?"Loading...":"No image",muted);
+                text(120,108,id(image_busy)?"Loading...":(camera_view?"No camera":"No cover"),muted);
                 text(120,128,clean(id(media_reason).c_str(),26).c_str(),muted);
               }
             }
@@ -606,7 +606,7 @@ esphome:
           const bool compact_footer=pg==0||pg==7||pg==8;
           const int footer=compact_footer?225:207; const int left=compact_footer?96:86, right=compact_footer?144:154;
           if(it.intersects(left-9,footer-10,right-left+18,20)){
-            auto footer_font=compact_footer?id(f_tiny):id(f_small); fitted(left,footer,footer_font,"<",muted,bg,16,18);snprintf(buf,sizeof(buf),"%d/%d",section_index+1,section_count);fitted(120,footer,footer_font,buf,muted,bg,35,18);fitted(right,footer,footer_font,">",muted,bg,16,18);
+            auto footer_font=compact_footer?id(f_tiny):id(f_small); fitted(left,footer,footer_font,"<",muted,bg,16,18);if(pg==7||pg==8)strcpy(buf,pg==7?"COVER":"CAM");else snprintf(buf,sizeof(buf),"%d/%d",section_index+1,section_count);fitted(120,footer,footer_font,buf,muted,bg,35,18);fitted(right,footer,footer_font,">",muted,bg,16,18);
           }
         };
         ui.policy.begin(millis());
@@ -1788,11 +1788,11 @@ script:
   - lambda: |-
       printsphere::ui.policy.cancel(millis());
       printsphere::focus.manual(millis());
-      static const int8_t sections[]={0,1,2,6,7,9,10,11,12};
+      static const int8_t sections[]={0,1,2,6,7,8,9,10,11,12};
           constexpr int n=sizeof(sections)/sizeof(sections[0]);
-          int i=0;for(int j=0;j<n;j++) if(sections[j]==(id(page)==8?7:id(page)))i=j;
+          int i=0;for(int j=0;j<n;j++) if(sections[j]==id(page))i=j;
           i=((i+delta)%n+n)%n;
-          id(page)=sections[i]; id(confirm_stop)=0; id(dirty)=true; id(last_auto)=millis();
+          id(page)=sections[i]; id(media_retry_active)=false; id(confirm_stop)=0; id(dirty)=true; id(last_auto)=millis();
 - id: send_cmd
   mode: single
   then:
@@ -1876,6 +1876,17 @@ button:
   - script.execute:
       id: navigate
       delta: -1
+- platform: template
+  name: Cover Page
+  on_press:
+  - lambda: |-
+      printsphere::ui.policy.cancel(millis());
+      printsphere::focus.manual(millis());
+      id(page)=7; id(dirty)=true; id(confirm_stop)=0;
+      id(media_retry_active)=false;
+      id(auto_sleeping)=false;
+      auto light=id(lcd_backlight).turn_on();
+      light.set_brightness(id(normal_brightness).state/100.0f);light.perform();
 - platform: template
   name: Camera Page
   on_press:
@@ -2054,7 +2065,7 @@ touchscreen:
         id(open_printer_picker).execute();return;
       }
       if (id(page)==2 && x>=60 && x<=180 && y>=39 && y<=65) { id(ams_index)=(id(ams_index)+1)%4; id(dirty)=true; return; }
-      if ((id(page)==7||id(page)==8) && x>=36 && x<=204 && y>=39 && y<195) { id(page)=15-id(page); id(dirty)=true; return; }
+      if ((id(page)==7||id(page)==8) && x>=36 && x<=204 && y>=39 && y<195) { id(page)=0; id(last_auto)=millis(); id(confirm_stop)=0; id(dirty)=true; return; }
       if (id(bezel_active)) return;
       if(id(page)==0&&x>=80&&x<=160&&y>=94&&y<=157){printsphere::info_carousel.next(millis());id(dirty)=true;return;}
       if(id(page)==12&&x>=44&&x<=196){

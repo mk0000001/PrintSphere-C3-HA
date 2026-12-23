@@ -11,9 +11,20 @@ class PrintSpherePanel extends HTMLElement {
         select{flex:1;min-width:160px}section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:8px}
         button{text-align:left;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere}
         button:hover{border-color:var(--primary-color)}b{color:var(--primary-color);font-weight:500}p{line-height:1.5}
+        nav{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+        nav button[aria-pressed=true]{background:var(--primary-color);color:var(--text-primary-color,#fff)}
+        .preview{width:76px;height:62px;object-fit:contain;border-radius:8px}
+        .media{justify-content:flex-start;min-height:78px}
+        .media b{margin-left:auto;font-size:13px}
       </style>
-      <main><header><ha-menu-button></ha-menu-button><img src="/api/brands/integration/printsphere_bridge/icon.png" width="38" height="38" alt="PrintSphere C3"><h1>PrintSphere</h1><select aria-label="프린터"></select>
+      <main><header><ha-menu-button></ha-menu-button><svg role="img" aria-label="PrintSphere C3" viewBox="0 0 128 128" width="38" height="38">
+<circle cx="64" cy="64" r="64" fill="#0b1d33"/>
+<path fill="#f6fbff" d="M44 17h40v12H44zm-4 18h48L70 55H58z"/>
+<path fill="#41efcb" d="M18 61Q64 81 110 61Q110 69 108 75Q64 94 20 75Q18 69 18 61Z"/>
+<path fill="#31c6ef" d="M24 84Q64 99 104 84Q99 94 90 100Q64 109 38 100Q29 94 24 84Z"/>
+</svg><h1>PrintSphere</h1><select aria-label="프린터"></select>
       <input type="search" placeholder="기능 또는 엔터티 검색"><button>새로고침</button></header>
+      <nav aria-label="표시 항목"><button data-tab="all" aria-pressed="true">전체</button><button data-tab="camera" aria-pressed="false">카메라</button><button data-tab="cover" aria-pressed="false">커버 이미지</button></nav>
       <p role="status">프린터를 불러오는 중입니다.</p><div></div></main>`;
     this.pick=this.shadowRoot.querySelector("select");
     this.search=this.shadowRoot.querySelector("input");
@@ -22,6 +33,15 @@ class PrintSpherePanel extends HTMLElement {
     this.search.oninput=this.pick.onchange=()=>this.draw();
     this.shadowRoot.querySelector("button").onclick=()=>this.load();
     this.rows=new Map();
+    this.tab="all";
+    for(const button of this.shadowRoot.querySelectorAll("nav button")){
+      button.onclick=()=>{
+        this.tab=button.dataset.tab;
+        for(const item of this.shadowRoot.querySelectorAll("nav button"))
+          item.setAttribute("aria-pressed",String(item===button));
+        this.draw();
+      };
+    }
   }
   set hass(value) {
     this.h=value;
@@ -45,6 +65,10 @@ class PrintSpherePanel extends HTMLElement {
       const previous=this.pick.value;
       this.pick.replaceChildren();
       for(const [key,items] of groups){
+        if(items[0].platform==="printsphere_bridge"){
+          this.pick.add(new Option("PrintSphere · 프린터 슬롯",key));
+          continue;
+        }
         const e=items.find(i=>i.entity_id.includes("current_print_state"))||items[0];
         const dev=this.h.devices?.[e.device_id];
         const name=dev?.name_by_user||dev?.name||e.entity_id.replace(/^sensor\.|_current_print_state$/g,"");
@@ -53,7 +77,9 @@ class PrintSpherePanel extends HTMLElement {
         const extra=area?" · "+area:suffix?" · #"+suffix:"";
         this.pick.add(new Option(name+extra,key));
       }
+      const bridge=[...groups].find(([,items])=>items[0].platform==="printsphere_bridge");
       if(groups.has(previous))this.pick.value=previous;
+      else if(bridge)this.pick.value=bridge[0];
       this.draw();
     }catch{this.info.textContent="엔터티 목록을 읽지 못했습니다. 관리자 권한을 확인하세요.";}
   }
@@ -65,7 +91,7 @@ class PrintSpherePanel extends HTMLElement {
     const source=items.find(e=>e.entity_id.endsWith("_k2_plus_camera"));
     const relay=source && Object.keys(this.h.states).find(id=>id.startsWith("camera.") &&
       this.h.states[id].attributes.printsphere_source===source.entity_id);
-    if(relay){
+    if(relay && this.tab!=="cover"){
       const open=document.createElement("button");
       open.textContent="K2 Plus · HA 서버 라이브 카메라";
       open.onclick=()=>this.dispatchEvent(new CustomEvent("hass-more-info",{detail:{entityId:relay},bubbles:true,composed:true}));
@@ -78,7 +104,10 @@ class PrintSpherePanel extends HTMLElement {
       const title=state?.attributes.friendly_name||id;
       if(!(title+" "+id).toLowerCase().includes(q))continue;
       const domain=id.split(".")[0];
-      const label=({camera:"카메라",image:"이미지",number:"설정값",light:"조명",button:"버튼 및 매크로",switch:"스위치",sensor:"센서",binary_sensor:"상태"})[domain]||domain;
+      const media=domain==="image" || (domain==="camera" && /_(thumbnail|cover|cover_image)(_[0-9]+)?$/.test(id))
+        ?"cover":domain==="camera"?"camera":null;
+      if(this.tab!=="all" && this.tab!==media)continue;
+      const label=media==="cover"?"커버 이미지":media==="camera"?"카메라":({number:"설정값",light:"조명",button:"버튼 및 매크로",switch:"스위치",sensor:"센서",binary_sensor:"상태"})[domain]||domain;
       if(!sections.has(label)){
         const heading=document.createElement("h3");heading.textContent=label;
         const section=document.createElement("section");
@@ -86,6 +115,18 @@ class PrintSpherePanel extends HTMLElement {
       }
       const row=document.createElement("button");
       row.title=id;row.append(document.createTextNode(title),document.createElement("b"));
+      if(media){
+        row.className="media";row.dataset.media=media;
+        if(media==="cover"){
+          const preview=document.createElement("img");
+          preview.alt="";preview.loading="lazy";preview.className="preview";
+          preview.onerror=()=>{preview.hidden=true;};
+          row.prepend(preview);
+        }else{
+          const icon=document.createElement("ha-icon");
+          icon.setAttribute("icon","mdi:video-outline");row.prepend(icon);
+        }
+      }
       row.onclick=()=>this.dispatchEvent(new CustomEvent("hass-more-info",{detail:{entityId:id},bubbles:true,composed:true}));
       sections.get(label).append(row);this.rows.set(id,row);this.update(id,row);
     }
@@ -95,7 +136,14 @@ class PrintSpherePanel extends HTMLElement {
     const s=this.h.states[id];
     if(row.lastState===s && row.ready)return;
     row.ready=true;row.lastState=s;row.disabled=!s;
-    row.lastChild.textContent=s?this.h.formatEntityState(s):"연결 대기";
+    const preview=row.querySelector("img");
+    if(preview){
+      const url=s?.attributes.entity_picture;
+      if(url && preview.getAttribute("src")!==url){preview.hidden=false;preview.src=url;}
+      if(!url){preview.hidden=true;preview.removeAttribute("src");}
+    }
+    row.lastChild.textContent=!s?"연결 대기":
+      row.dataset.media==="cover" && preview?.hasAttribute("src")?"커버 보기":this.h.formatEntityState(s);
   }
 }
 if(!customElements.get("printsphere-panel"))customElements.define("printsphere-panel",PrintSpherePanel);

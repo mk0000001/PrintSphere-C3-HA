@@ -37,6 +37,12 @@ A community ESPHome port of [PrintSphere](https://github.com/cptkirki/PrintSpher
 
 Maintainers should stage the public ESPHome sources, run `python tools/bundle.py`, then `git add -f custom_components/printsphere_bridge/firmware.zip` before tagging a release.
 
+## 카메라와 커버
+
+HA의 PrintSphere 패널에서 **카메라**와 **커버 이미지** 탭을 따로 선택합니다. 카메라 카드를 누르면 HA가 영상을 열고, 커버 카드는 출력물 미리보기를 표시합니다. Moonraker에서 카메라 형식으로 제공하는 썸네일도 커버로 분류합니다.
+
+C3의 하단 화살표로 **COVER**와 **CAM**을 각각 선택합니다. 가운데를 탭하면 상태 화면으로 돌아갑니다. 좌우 스와이프는 같은 화면에서 프린터만 바꿉니다. HA 기기 화면의 **Cover Page**, **Camera Page** 버튼으로도 바로 열 수 있습니다. CAM은 45초간 터치가 없으면 상태 화면으로 돌아갑니다.
+
 ## 프린터별 설정
 
 | 방식 | 준비 사항 |
