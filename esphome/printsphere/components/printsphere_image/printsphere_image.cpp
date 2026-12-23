@@ -1,4 +1,5 @@
 #include "printsphere_image.h"
+#include "camera_delta.h"
 #include "esphome/components/runtime_image/png_decoder.h"
 #include "esphome/components/runtime_image/jpeg_decoder.h"
 #include "esphome/core/log.h"
@@ -640,7 +641,7 @@ void StagedImage::native_worker_(void *argument) {
          heap_caps_get_free_size(MALLOC_CAP_8BIT)>guard+sizeof(tinfl_decompressor))
         inflater.reset(static_cast<tinfl_decompressor *>(heap_caps_malloc(sizeof(tinfl_decompressor),MALLOC_CAP_8BIT)));
     }
-    if(live)esp_http_client_set_header(client,"X-PrintSphere-Stream",inflater?"pss1":"off");
+    if(live)esp_http_client_set_header(client,"X-PrintSphere-Stream",inflater?"psd1":"off");
     job.path=(reused?10:0)+(inflater?3:job.pixels?2:1);
     if (live)esp_http_client_set_header(client,"X-PrintSphere-Encoding",inflater?"psz1":"identity");
 #endif
@@ -692,13 +693,16 @@ void StagedImage::native_worker_(void *argument) {
     };
     if(!next_header())return "Native image header truncated";
 #if defined(USE_ESP32) && defined(CONFIG_IDF_TARGET_ESP32C3)
-    if(!std::memcmp(header,"PSS1",4)){
+    const bool keyed=!std::memcmp(header,"PSK1",4);
+    if(keyed || !std::memcmp(header,"PSS1",4)){
       if(!inflater || !live || length!=0 || !job.pixels || job.allocated!=frame_size)
         return "Stream negotiation failed";
       // Small compressed prefix only. TCP flow control holds the remainder.
       std::unique_ptr<uint8_t,decltype(release_scratch)> prefix(nullptr,release_scratch);
       size_t capacity=0;
-      for(size_t n:{4096U,2048U}){
+      auto allocate_prefix=[&](){
+      for(size_t n:{8192U,4096U,2048U}){
+        if(n==8192U&&!keyed)continue;
         if(heap_caps_get_free_size(MALLOC_CAP_8BIT)<guard+n+2048 ||
            heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)<n)continue;
         prefix.reset(static_cast<uint8_t *>(heap_caps_malloc(n,MALLOC_CAP_8BIT)));
@@ -710,15 +714,19 @@ void StagedImage::native_worker_(void *argument) {
           capacity=n;break;
         }
       }
+      };
+      if(!keyed)allocate_prefix();
       uint8_t block[1024];
-      job.path+=100;
+      job.path+=keyed?200:100;
       for(unsigned index=0;index<10;++index){
         const int64_t begin=esp_timer_get_time();
         if(index && !next_header())return "Stream header truncated";
-        const bool more=!std::memcmp(header,"PSS1",4);
+        const bool delta=keyed&&index&&(!std::memcmp(header,"PSD1",4)||!std::memcmp(header,"PSE1",4));
+        const bool more=keyed?(!index||!std::memcmp(header,"PSD1",4)):!std::memcmp(header,"PSS1",4);
         const bool raw=!std::memcmp(header,"PSR1",4);
         const size_t size=le32(header+8);
-        if((!more && !raw && std::memcmp(header,"PSZ1",4)) ||
+        if((keyed && index && !delta && !raw) ||
+           (!delta && !more && !raw && std::memcmp(header,"PSZ1",4)) ||
            le16(header+4)!=152 || le16(header+6)!=96 ||
            (raw?size!=frame_size:(!size || size>=frame_size)) ||
            size+16>job.max_download_bytes || (more && index==9))
@@ -741,7 +749,8 @@ void StagedImage::native_worker_(void *argument) {
         job.frame_crc=le32(header+12);
         job.wire_bytes=size+16;
         job.inflate_us=0;
-        tinfl_init(inflater.get());
+        printsphere_wire::Delta changes;
+        if(inflater)tinfl_init(inflater.get());
         size_t received=0, written=0;
         const int64_t decoding=esp_timer_get_time();
         while(received<size){
@@ -754,6 +763,13 @@ void StagedImage::native_worker_(void *argument) {
           }
           received+=chunk;
           if(raw){std::memcpy(job.pixels+written,src,chunk);written+=chunk;continue;}
+          if(delta){
+            const auto t0=esp_timer_get_time();
+            if(!changes.feed(job.pixels,src,chunk))return "Invalid stream delta";
+            job.inflate_us+=esp_timer_get_time()-t0;
+            continue;
+          }
+          if(!inflater)return "Missing stream decoder";
           size_t used=chunk, produced=frame_size-written;
           const int64_t t=esp_timer_get_time();
           auto state=tinfl_decompress(inflater.get(),src,&used,job.pixels,job.pixels+written,
@@ -764,6 +780,7 @@ void StagedImage::native_worker_(void *argument) {
             return "Stream inflate failed";
           written+=produced;
         }
+        if(delta && changes.complete())written=frame_size;
         if(written!=frame_size || (crc32_(0xFFFFFFFFU,job.pixels,frame_size)^0xFFFFFFFFU)!=job.frame_crc)
           return "Stream CRC failed";
         job.width=job.source_bound=job.chosen=152;job.height=96;
@@ -773,6 +790,8 @@ void StagedImage::native_worker_(void *argument) {
           if(read(&extra,1)!=0)return "Stream trailing data";
           return cancelled()?"Image cancelled":nullptr;
         }
+        // Deltas need no inflater. Reuse its memory for read-ahead.
+        if(keyed && !index){inflater.reset();allocate_prefix();}
         job.ready.store(true,std::memory_order_release);
       }
       return "Stream overrun";

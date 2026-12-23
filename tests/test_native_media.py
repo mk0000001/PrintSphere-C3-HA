@@ -226,6 +226,29 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         await self.entity.async_added_to_hass()
         self.view = media.NativeImageView(self.hass)
 
+    async def test_delta_stream(self):
+        from aiohttp.test_utils import TestClient, TestServer
+        frames = [media.pack_pixels(bytes([0,0,0])*i + bytes([255,255,255])*(152*96-i),152,96)
+                  for i in range(0,10000,1000)]
+        pending = iter(frames[1:])
+        async def next_frame(previous):
+            return next(pending)
+        entity = types.SimpleNamespace(available=True,async_wide_frame=next_frame)
+        async def stream(request):
+            return await self.view._stream(request,entity,frames[0])
+        app=web.Application()
+        app.router.add_get("/",stream)
+        async with TestClient(TestServer(app)) as client:
+            async with client.get("/",headers={"X-PrintSphere-Stream":"psd1"}) as resp:
+                for i, frame in enumerate(frames):
+                    h=await resp.content.readexactly(16)
+                    self.assertEqual(h[:4], b"PSK1" if i==0 else b"PSE1" if i==9 else b"PSD1")
+                    self.assertEqual(h[12:],frame[12:16])
+                    payload=await resp.content.readexactly(int.from_bytes(h[8:12],"little"))
+                    if i:
+                        self.assertEqual(payload,media.delta_camera(frames[i-1],frame)[16:])
+                self.assertEqual(await resp.content.read(),b"")
+
     async def test_stream_is_bounded_and_pixel_exact(self):
         from aiohttp.test_utils import TestClient, TestServer
         import random

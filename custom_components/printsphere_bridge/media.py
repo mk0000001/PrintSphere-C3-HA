@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from io import BytesIO
+from array import array
 import asyncio
 import secrets
 import struct
@@ -40,6 +41,44 @@ def deflate_camera(frame: bytes) -> bytes:
     if len(packed) + 16 >= len(frame):
         return frame
     return b"PSZ1" + frame[4:8] + struct.pack("<I", len(packed)) + frame[12:16] + packed
+
+
+def delta_camera(previous: bytes, frame: bytes) -> bytes:
+    """Encode exact RGB565 differences, in raster order, against the last sent frame."""
+    if (len(previous) != 29200 or len(frame) != 29200 or
+            frame[:8] != previous[:8] or frame[:4] != b"PSR1"):
+        raise ValueError("Invalid camera reference")
+    old, new = array("H", previous[16:]), array("H", frame[16:])
+    if struct.pack("=H", 1) != struct.pack("<H", 1):
+        old.byteswap()
+        new.byteswap()
+    table, palette, codes = {}, bytearray(), bytearray()
+    gap = 0
+    for before, after in zip(old, new):
+        if before == after:
+            gap += 1
+            continue
+        while gap > 4:
+            skip = min(65, gap - 4)
+            codes.append(189 + skip)
+            gap -= skip
+        diff = (after - before) & 65535
+        key = (gap << 16) | diff
+        code = table.get(key)
+        if code is None:
+            if len(table) < 190:
+                code = table[key] = len(table)
+                palette.extend(struct.pack("<BH", gap, diff))
+            else:
+                codes.append(255)
+                codes.extend(struct.pack("<BH", gap, diff))
+        if code is not None:
+            codes.append(code)
+        gap = 0
+    payload = bytes([len(table)]) + palette + codes
+    if len(payload) >= 29184:
+        return frame
+    return b"PSD1" + frame[4:8] + struct.pack("<I", len(payload)) + frame[12:16] + payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,7 +274,7 @@ class NativeImageView(HomeAssistantView):
             ) from err
         if (camera_frame and request.query.get("view") == "wide"
                 and hasattr(entity, "async_wide_frame")
-                and request.headers.get("X-PrintSphere-Stream") == "pss1"
+                and request.headers.get("X-PrintSphere-Stream") in ("pss1", "psd1")
                 and request.headers.get("X-PrintSphere-Encoding") == "psz1"):
             return await self._stream(request, entity, body)
         if camera_frame and request.headers.get("X-PrintSphere-Encoding") == "psz1":
@@ -255,17 +294,28 @@ class NativeImageView(HomeAssistantView):
         await response.prepare(request)
         loop = asyncio.get_running_loop()
         start = loop.time()
+        delta = request.headers.get("X-PrintSphere-Stream") == "psd1"
+        reference = None
         try:
             for index in range(10):
                 sent = loop.time()
-                packet = await self.hass.async_add_executor_job(deflate_camera, frame)
-                # PSZ1 / PSR1 terminates the burst. Only PSS1 promises another frame.
-                last = (index == 9 or sent - start >= 1.15 or packet[:4] != b"PSZ1")
+                if delta and reference is not None:
+                    packet = await self.hass.async_add_executor_job(delta_camera, reference, frame)
+                else:
+                    packet = await self.hass.async_add_executor_job(deflate_camera, frame)
+                reference = frame
+                last = index == 9 or sent - start >= 1.15 or packet[:4] == b"PSR1"
+                if delta and packet[:4] == b"PSD1":
+                    magic = b"PSE1" if last else b"PSD1"
+                elif last:
+                    magic = packet[:4]
+                else:
+                    magic = b"PSK1" if delta else b"PSS1"
                 async with asyncio.timeout(1.5):
                     # Allow the TLS terminator to flush small records. Large
                     # writes can require a contiguous 16 KiB receive buffer
                     # while both the LCD and DEFLATE decoder are live.
-                    wire = memoryview(packet if last else b"PSS1" + packet[4:])
+                    wire = memoryview(magic + packet[4:])
                     for offset in range(0, len(wire), 3072):
                         if offset:
                             await asyncio.sleep(0.002)
