@@ -538,12 +538,22 @@ bool StagedImage::start_native_worker_(const std::string &url) {
   native_job_->max_download_bytes = max_download_bytes_;
   // Reserve a contiguous square before the worker stack and HTTP buffers
   // can fragment it. Keep stack, network and normal safety margins intact.
-  const size_t camera_bytes=152U*(url.find("&view=wide")!=std::string::npos?96U:152U)*2U;
+  const size_t height=resolution_==152 && url.find("&view=wide")!=std::string::npos?96U:resolution_;
+  const size_t frame_bytes=size_t(resolution_)*height*2U;
   const auto memory=heap_();
-  if(resolution_==152 && !secure_ && memory.largest>=camera_bytes &&
-      memory.free>=camera_bytes+reserve_bytes_+8192+10240){
-    native_job_->pixels=RAMAllocator<uint8_t>().allocate(camera_bytes);
-    if(native_job_->pixels)native_job_->allocated=camera_bytes;
+  const size_t tls_guard=!secure_?0U:native_job_->connection?16384U:32768U;
+  if((resolution_==152 || resolution_==128) && memory.largest>=frame_bytes &&
+      memory.free>=frame_bytes+reserve_bytes_+8192+10240+tls_guard){
+    native_job_->pixels=RAMAllocator<uint8_t>().allocate(frame_bytes);
+    if(native_job_->pixels){
+      native_job_->allocated=frame_bytes;
+      // Do not starve a TLS record or the worker stack to keep a large image.
+      if(heap_().largest<(secure_?20480U:8192U)){
+        RAMAllocator<uint8_t>().deallocate(native_job_->pixels,frame_bytes);
+        native_job_->pixels=nullptr;
+        native_job_->allocated=0;
+      }
+    }
   }
   // Crypto, DNS and TCP run outside the cooperative ESPHome display loop.
   // One worker exists only during a request; direct MQTT must stay paused
@@ -644,12 +654,12 @@ void StagedImage::native_worker_(void *argument) {
     job.source_bound = std::min<uint16_t>(job.resolution, std::max(sw, sh));
     const size_t network_reserve = secure ? 16384 : 0;
     if(job.pixels){
-      if(sw!=152 || (sh!=152 && sh!=96) || payload!=job.allocated ||
+      if(sw!=job.resolution || (sh!=sw && !(sw==152 && sh==96)) || payload!=job.allocated ||
          heap_caps_get_free_size(MALLOC_CAP_8BIT)<job.reserve_bytes+network_reserve){
         RAMAllocator<uint8_t>().deallocate(job.pixels,job.allocated);
         job.pixels=nullptr;job.allocated=0;
       }else{
-        job.width=sw;job.height=sh;job.chosen=152;
+        job.width=sw;job.height=sh;job.chosen=job.source_bound;
       }
     }
     for (uint16_t target : {job.source_bound, uint16_t(144), uint16_t(136), uint16_t(128), uint16_t(112), uint16_t(96), uint16_t(80), uint16_t(64), uint16_t(48)}) {

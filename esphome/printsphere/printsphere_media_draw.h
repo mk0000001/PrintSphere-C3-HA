@@ -66,7 +66,7 @@ bool draw_media(Canvas &c,const uint8_t *src,int w,int h,
       // One mirrored contour for both edges, measured at pixel centres.
       // Keep the text patch rectangles in solid navy, even on bright frames.
       unsigned alpha=32;
-      if(round){
+      if(round && (box_h-std::abs(dy))*2<241){
         // Open toward the rim on both sides. Stay inside the wide frame.
         const int inset=(box_h-std::abs(dy))*2-214+std::min(42,shoulder(dx)/2+dx*dx/750);
         if(inset<=0){*out=0x4200;continue;}
