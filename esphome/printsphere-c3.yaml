@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.15.3
+# PrintSphere C3 HA 4.16.0
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password

@@ -750,6 +750,8 @@ void StagedImage::native_worker_(void *argument) {
         job.wire_bytes=size+16;
         job.inflate_us=0;
         printsphere_wire::Delta changes;
+        job.changes={};
+        if(delta){job.changes.valid=true;changes.changes=&job.changes;}
         if(inflater)tinfl_init(inflater.get());
         size_t received=0, written=0;
         const int64_t decoding=esp_timer_get_time();
@@ -908,6 +910,7 @@ void StagedImage::consume_native_worker_() {
     if(job.presented)return;
     job.presented=true;
     active_generation_=++generation_;
+    changes_=job.changes;
     ahead_=job.ahead;path_=job.path;wire_bytes_=job.wire_bytes;inflate_us_=job.inflate_us;
     wait_ms_=job.wait_ms;rx_ms_=job.rx_ms;frame_crc_=job.frame_crc;
     data_start_=job.pixels;width_=chosen_resolution_=152;height_=96;
@@ -932,6 +935,7 @@ void StagedImage::consume_native_worker_() {
   }
   if (!cancelled && !error) {
     if(native_job_->path>=100)active_generation_=++generation_;
+    changes_=native_job_->changes;
     ahead_=native_job_->ahead;
     path_=native_job_->path;wire_bytes_=native_job_->wire_bytes;inflate_us_=native_job_->inflate_us;
     wait_ms_=native_job_->wait_ms;rx_ms_=native_job_->rx_ms;

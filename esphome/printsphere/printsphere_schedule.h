@@ -20,7 +20,16 @@ class DisplaySchedule {
   template<class Lan>
   bool allow_camera(uint32_t now, const Lan &lan, uint32_t burst_ms=9000U) {
     if(phase_==Idle)start_burst(now);
-    if(phase_==Frames && now-start_>=burst_ms){
+    // Ordinary camera sessions return home at 45 s and release MQTT there.
+    // For extended sessions or a stale LAN slot retain a bounded catch-up.
+    bool overdue=false;
+    if(phase_==Frames && now-start_>=9000U){
+      for(unsigned slot=0;slot<10;++slot){
+        const uint32_t age=lan.age_ms(slot);
+        if(age!=UINT32_MAX && age>=145000U){overdue=true;break;}
+      }
+    }
+    if(phase_==Frames && (now-start_>=burst_ms || overdue)){
       // Start the reconnect deadline when the last frame actually releases
       // the radio, not while a slow download is still in flight.
       phase_=Telemetry;

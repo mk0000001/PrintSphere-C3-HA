@@ -1,4 +1,6 @@
 #include "../printsphere_media_draw.h"
+#include "../components/printsphere_image/camera_delta.h"
+#include <random>
 #include "../printsphere_assets.h"
 #include <array>
 #include <vector>
@@ -15,6 +17,35 @@ struct Strip {
  uint16_t *data565(){return data.data();}
 };
 int main(){
+  // Compare partial SPI windows with an independent full, generic render
+  // translated by one pixel to deliberately bypass the native fast path.
+  {
+    std::mt19937 rng(483);
+    Strip screen(0,0,240,240);
+    std::vector<uint8_t> pixels(152*96*2);
+    for(auto &b:pixels)b=rng();
+    for(unsigned n=0;n<150;++n){
+      printsphere_wire::Changes changed;
+      changed.valid=n!=0;
+      for(unsigned i=0;i<(n%4==0?6000:n%4==1?1:n%4==2?75:0);++i){
+        unsigned pos=rng()%(152*96);
+        pixels[pos*2]^=uint8_t(rng());
+        changed.mark(pos);
+      }
+      for(int band=0;band<6;++band){
+        auto r=video_window(band,changed);
+        if(!r.w)continue;
+        assert(r.w*r.h<=240*32 && r.x>=0 && r.y>=27 && r.y+r.h<=213 && r.x+r.w<=240);
+        Strip region(r.x,r.y,r.w,r.h);
+        assert(draw_media(region,pixels.data(),152,96,120,120,234,234,true));
+        for(int row=0;row<r.h;++row)
+          std::copy_n(region.data.data()+row*r.w,r.w,screen.data.data()+(r.y+row)*240+r.x);
+      }
+      Strip ref(1,0,240,240);
+      assert(draw_media(ref,pixels.data(),152,96,121,120,234,234,true));
+      assert(screen.data==ref.data);
+    }
+  }
   {
     std::vector<uint8_t> solid(152*96*2,255);
     Strip dst(0,0,240,240);

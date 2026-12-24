@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.15.3
+# PrintSphere C3 HA 4.16.0
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
@@ -359,6 +359,16 @@ esphome:
         ui.nav_gap_ms=${navigation_redraw_ms};
         ui.render_budget_us=${render_budget_us};
         ui.draw=[](printsphere::StripCanvas &it) {
+          // Inner strips contain no text, lamps or navigation. Avoid rebuilding
+          // the complete page state and formatting numbers on the video path.
+          const auto &scene=printsphere::ui.view;
+          if(scene.page==8&&it.y()>=50&&it.y()+it.height()<=182&&scene.linked&&
+              scene.image_generation==id(thumb).generation()&&id(thumb).is_loaded()&&
+              id(image_ok)&&!id(image_busy)&&id(image_page)==8&&id(image_profile)==scene.media_profile){
+            printsphere::backdrop(it,false);
+            printsphere::draw_media(it,id(thumb).get_data_start(),id(thumb).get_width(),id(thumb).get_height(),120,120,234,234,true);
+            return;
+          }
           const Color bg(0,8,16), white(238,245,250), muted(148,171,191), track(25,44,63), green(${printing_rgb}), blue(${complete_rgb}), orange(${warning_rgb}), red(${error_rgb}), violet(${level_rgb}), tile(22,31,41);
           const auto &v=printsphere::ui.view.status;
           const bool linked=printsphere::ui.view.linked;
@@ -617,7 +627,7 @@ esphome:
         auto &ui=printsphere::ui;
         const uint32_t now=millis();
         auto &sources=printsphere::sources;
-        const bool service_now=ui.busy()||ui.ota||ui.policy.active()||id(touching)||id(page)!=ui.shown_page;
+        const bool service_now=(id(page)==8&&id(dirty))||ui.busy()||ui.ota||ui.policy.active()||id(touching)||id(page)!=ui.shown_page;
         if(!printsphere::display_schedule.service(now,sources.revision(),service_now,
             !id(auto_sleeping)&&id(lcd_backlight).current_values.is_on()))return;
         const float smoothing=id(needle_smooth_time).state;
@@ -720,6 +730,10 @@ esphome:
           s.linked=ui.policy.linked();s.ready=ui.policy.display_ready(ready,now);s.holding_live_data=ui.policy.hold_live_data();s.flags=s.ready?flags:printsphere::status::Flags{};
           s.status=id(pkt_status);s.download=s.ready?sources.download_view():printsphere::DownloadView{};
           s.info_item=static_cast<uint8_t>(printsphere::info_carousel.current());
+          if(id(page)==8 && id(image_ok) && id(thumb).is_loaded()){
+            const auto &changes=id(thumb).changes();
+            for(int band=0;band<6;++band)s.windows[band]=printsphere::video_window(band,changes);
+          }
           s.image_generation=id(thumb).generation();s.image_ready=id(image_ok);s.image_loading=id(image_busy);
           s.display_settings_tab=id(display_settings_tab);s.center_mask=printsphere::info_carousel.enabled_mask();
           s.center_auto=id(center_rotate).state;s.center_seconds=static_cast<int>(id(center_interval_seconds).state);
@@ -745,15 +759,29 @@ esphome:
           s.auto_dim=id(auto_dim).state;s.auto_pages=id(auto_pages).state;s.auto_off=id(auto_off).state;
         });
         id(shown_page)=ui.shown_page;
+        static uint32_t camera_start=0,camera_last=0,camera_count=0,camera_gap=0;
+        static int camera_slot=-1;
+        if(id(page)!=8||camera_slot!=int(sources.selected())){
+          camera_start=camera_last=camera_count=camera_gap=0;
+          camera_slot=int(sources.selected());
+        }
         if(id(page)==8&&id(shown_page)==8&&!ui.busy()&&id(image_ok)&&!id(image_busy)&&
             ui.view.image_ready&&ui.view.image_generation==id(thumb).generation()&&id(thumb).is_loaded())
           {
             static uint32_t prev_crc=0;
-            if(prev_crc!=id(thumb).frame_crc()){prev_crc=id(thumb).frame_crc();++id(camera_changed);}
+            if(ui.spi_pixels && (!camera_count||prev_crc!=id(thumb).frame_crc())){
+              prev_crc=id(thumb).frame_crc();++id(camera_changed);
+              const uint32_t commit=millis();
+              if(!camera_count)camera_start=commit;
+              else camera_gap=std::max(camera_gap,uint32_t(commit-camera_last));
+              camera_last=commit;++camera_count;
+            }
             ++id(camera_commits);
             id(camera_info)=std::to_string(id(thumb).get_width())+"px "+std::to_string(millis()-id(image_last))+"ms wait "+std::to_string(id(thumb).wait_ms())+" rx "+std::to_string(id(thumb).rx_ms())+
               " bytes "+std::to_string(id(thumb).wire_bytes())+" unzip_us "+std::to_string(id(thumb).inflate_us())+
-              " draw "+std::to_string(ui.last_scene_ms)+" path "+std::to_string(id(thumb).stream_path())+" ahead "+std::to_string(id(thumb).prefetched());
+              " draw "+std::to_string(ui.last_scene_ms)+" path "+std::to_string(id(thumb).stream_path())+" ahead "+std::to_string(id(thumb).prefetched())+
+              " cpu "+std::to_string(ui.render_us/1000)+" spi "+std::to_string(ui.spi_us/1000)+" px "+std::to_string(ui.spi_pixels)+
+              " seq "+std::to_string(camera_count)+" t "+std::to_string(camera_last-camera_start)+" gap "+std::to_string(camera_gap);
             if(id(thumb).drop_camera_pixels()){
               id(image_busy)=true;id(image_ok)=false;id(image_last)=millis();
             }
@@ -2155,7 +2183,7 @@ interval:
       if(camera){
         if(!owner)schedule.reset_camera();
         if(owner&&id(image_ok)&&id(thumb).is_loaded())return;
-        if(!schedule.allow_camera(now,id(bambu_lan),printsphere::ui.view.direct_lan?9000U:18000U)){defer();return;}
+        if(!schedule.allow_camera(now,id(bambu_lan),50000U)){defer();return;}
       }
       const bool changed=!camera&&!raw.value(F::COVER_STAMP).empty()&&raw.value(F::COVER_STAMP)!=id(image_revision);
       if(owner&&!schedule.due(camera,id(image_ok),changed,now-id(image_last))){

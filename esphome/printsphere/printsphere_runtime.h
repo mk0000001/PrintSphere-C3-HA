@@ -14,6 +14,7 @@
 #include "esphome/core/preferences.h"
 #include "esphome/components/api/api_server.h"
 #include "printsphere_canvas.h"
+#include "printsphere_media_draw.h"
 #include "printsphere_policy.h"
 #include "printsphere_status.h"
 #include "printsphere_sources.h"
@@ -326,6 +327,7 @@ struct Snapshot {
   std::array<std::string,10> printer_states{{"WAITING","WAITING","WAITING"}};
   bool dual_nozzle{true};
   uint8_t info_item{0},center_mask{15};
+  std::array<VideoWindow,6> windows{};
   uint32_t image_generation{0};bool image_ready{false},image_loading{false};
   bool center_auto{true},direct_lan{false};int center_seconds{5},page_seconds{12},display_settings_tab{0},selected_profile{0};
   int picker_offset{0};
@@ -541,6 +543,7 @@ class Runtime {
   uint32_t last_service_us{0},worst_service_us{0},last_animation_us{0};
   uint32_t last_live_animation_us{0},needle_smoothing_ms{ProgressNeedle::DEFAULT_SMOOTHING_MS};
   uint32_t last_effect_render_us{0},last_effect_transfer_us{0},last_effect_pixels{0};
+  uint32_t render_us{0},spi_us{0},spi_pixels{0};
   uint32_t completed_scenes{0},superseded_pages{0};
   int shown_page{-1};
   unsigned target_fps{60};
@@ -699,6 +702,7 @@ class Runtime {
           view.status.size()==19&&old_status==view.status[1]&&old_progress==view.status[3]&&
           old_nozzle==temp(5)&&old_bed==temp(8)&&old_download==view.download&&
           same_flags_(old_flags,view.flags)&&(!blink_sensitive||old_blink==view.blink_on);
+        render_us=spi_us=spi_pixels=0;
         band_index_=0;frame_rows_=page==8?32U:strip_rows_;full_=true;
         full_started_=last_full_start_=now;scene_max_us_=0;
         dirty=false;force_=false;shown_page=-1;
@@ -718,10 +722,16 @@ class Runtime {
           transmit_(display,wells[home_bottom_only_?2U:band_index_]);
         }else{
           const unsigned band=center_band_(band_index_,bands);
-          const int y=camera_only_?27+band*31:band*frame_rows_;
-          const int rows=camera_only_?31:std::min<int>(frame_rows_,240-y);
-          transmit_(display,{0,y,240,rows});
+          if(camera_only_){
+            const auto r=view.windows[band];
+            if(r.w)transmit_(display,{r.x,r.y,r.w,r.h});
+            else last_work_us=last_render_us_=last_transfer_us_=last_transfer_pixels_=0;
+          }else{
+            const int y=band*frame_rows_;
+            transmit_(display,{0,y,240,std::min<int>(frame_rows_,240-y)});
+          }
         }
+        render_us+=last_render_us_;spi_us+=last_transfer_us_;spi_pixels+=last_transfer_pixels_;
         scene_max_us_=std::max(scene_max_us_,last_work_us);
         ++band_index_;++sent;
         if(band_index_==bands){

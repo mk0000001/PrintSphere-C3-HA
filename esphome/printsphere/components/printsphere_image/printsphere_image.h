@@ -5,6 +5,7 @@
 #include "esphome/components/runtime_image/runtime_image.h"
 #include "esphome/core/component.h"
 #include "native_rgb565.h"
+#include "camera_delta.h"
 #include <array>
 #include <memory>
 #include <string>
@@ -73,6 +74,7 @@ class StagedImage : public Component,
   const char *status() const { return status_; }
   void close_idle_camera();
   uint32_t wait_ms() const {return wait_ms_;}
+  const printsphere_wire::Changes &changes() const {return changes_;}
   uint32_t prefetched() const {return ahead_;}
   uint32_t stream_path() const {return path_;}
   uint32_t wire_bytes() const {return wire_bytes_;}
@@ -131,6 +133,7 @@ class StagedImage : public Component,
     // only after the last SPI strip. The worker may read ahead in between.
     std::atomic<bool> ready{false};
     bool presented{false};  // main loop only
+    printsphere_wire::Changes changes;
     uint32_t ahead{0};
     uint8_t *pixels{nullptr};
     size_t allocated{0};
@@ -151,6 +154,7 @@ class StagedImage : public Component,
   RAMUniquePtr<DecodedFrame> frame_;
   CallbackManager<void()> finished_, error_;
   std::array<uint8_t, 512> feed_{};
+  printsphere_wire::Changes changes_;
   uint32_t ahead_{0},path_{0},wire_bytes_{0},inflate_us_{0},raw_until_{0};
   uint32_t frame_crc_{0},wait_ms_{0},rx_ms_{0};
   std::array<char, 64> status_text_{};
