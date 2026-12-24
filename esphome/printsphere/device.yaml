@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.16.0
+# PrintSphere C3 HA 4.16.1
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
@@ -2181,7 +2181,8 @@ interval:
       const bool camera=pg==8;
       const bool owner=id(image_page)==pg&&id(image_profile)==raw.profile_name();
       if(camera){
-        if(!owner)schedule.reset_camera();
+        // Keep pending preflight state until the network is acquired.
+        // Leaving the camera page resets it above.
         if(owner&&id(image_ok)&&id(thumb).is_loaded())return;
         if(!schedule.allow_camera(now,id(bambu_lan),50000U)){defer();return;}
       }

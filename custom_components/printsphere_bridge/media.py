@@ -274,7 +274,7 @@ class NativeImageView(HomeAssistantView):
             ) from err
         if (camera_frame and request.query.get("view") == "wide"
                 and hasattr(entity, "async_wide_frame")
-                and request.headers.get("X-PrintSphere-Stream") in ("pss1", "psd1")
+                and request.headers.get("X-PrintSphere-Stream") in ("pss1", "psd1", "psd2")
                 and request.headers.get("X-PrintSphere-Encoding") == "psz1"):
             return await self._stream(request, entity, body)
         if camera_frame and request.headers.get("X-PrintSphere-Encoding") == "psz1":
@@ -294,17 +294,19 @@ class NativeImageView(HomeAssistantView):
         await response.prepare(request)
         loop = asyncio.get_running_loop()
         start = loop.time()
-        delta = request.headers.get("X-PrintSphere-Stream") == "psd1"
+        mode = request.headers.get("X-PrintSphere-Stream")
+        delta = mode in ("psd1", "psd2")
+        limit, deadline = (20, 1.65) if mode == "psd2" else (10, 1.15)
         reference = None
         try:
-            for index in range(10):
+            for index in range(limit):
                 sent = loop.time()
                 if delta and reference is not None:
                     packet = await self.hass.async_add_executor_job(delta_camera, reference, frame)
                 else:
                     packet = await self.hass.async_add_executor_job(deflate_camera, frame)
                 reference = frame
-                last = index == 9 or sent - start >= 1.15 or packet[:4] == b"PSR1"
+                last = index == limit - 1 or sent - start >= deadline or packet[:4] == b"PSR1"
                 if delta and packet[:4] == b"PSD1":
                     magic = b"PSE1" if last else b"PSD1"
                 elif last:

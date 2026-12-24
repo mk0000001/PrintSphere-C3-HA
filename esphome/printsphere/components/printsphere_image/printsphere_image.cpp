@@ -641,7 +641,7 @@ void StagedImage::native_worker_(void *argument) {
          heap_caps_get_free_size(MALLOC_CAP_8BIT)>guard+sizeof(tinfl_decompressor))
         inflater.reset(static_cast<tinfl_decompressor *>(heap_caps_malloc(sizeof(tinfl_decompressor),MALLOC_CAP_8BIT)));
     }
-    if(live)esp_http_client_set_header(client,"X-PrintSphere-Stream",inflater?"psd1":"off");
+    if(live)esp_http_client_set_header(client,"X-PrintSphere-Stream",inflater?"psd2":"off");
     job.path=(reused?10:0)+(inflater?3:job.pixels?2:1);
     if (live)esp_http_client_set_header(client,"X-PrintSphere-Encoding",inflater?"psz1":"identity");
 #endif
@@ -697,28 +697,14 @@ void StagedImage::native_worker_(void *argument) {
     if(keyed || !std::memcmp(header,"PSS1",4)){
       if(!inflater || !live || length!=0 || !job.pixels || job.allocated!=frame_size)
         return "Stream negotiation failed";
-      // Small compressed prefix only. TCP flow control holds the remainder.
+      // A keyed burst uses DEFLATE only for its first frame. Transfer
+      // that allocation directly to read-ahead without reallocating a
+      // smaller contiguous block on the fragmented TLS heap.
       std::unique_ptr<uint8_t,decltype(release_scratch)> prefix(nullptr,release_scratch);
       size_t capacity=0;
-      auto allocate_prefix=[&](){
-      for(size_t n:{8192U,4096U,2048U}){
-        if(n==8192U&&!keyed)continue;
-        if(heap_caps_get_free_size(MALLOC_CAP_8BIT)<guard+n+2048 ||
-           heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)<n)continue;
-        prefix.reset(static_cast<uint8_t *>(heap_caps_malloc(n,MALLOC_CAP_8BIT)));
-        if(prefix){
-          if(secure && heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)<12288){
-            prefix.reset();
-            continue;
-          }
-          capacity=n;break;
-        }
-      }
-      };
-      if(!keyed)allocate_prefix();
       uint8_t block[1024];
       job.path+=keyed?200:100;
-      for(unsigned index=0;index<10;++index){
+      for(unsigned index=0;index<20;++index){
         const int64_t begin=esp_timer_get_time();
         if(index && !next_header())return "Stream header truncated";
         const bool delta=keyed&&index&&(!std::memcmp(header,"PSD1",4)||!std::memcmp(header,"PSE1",4));
@@ -729,7 +715,7 @@ void StagedImage::native_worker_(void *argument) {
            (!delta && !more && !raw && std::memcmp(header,"PSZ1",4)) ||
            le16(header+4)!=152 || le16(header+6)!=96 ||
            (raw?size!=frame_size:(!size || size>=frame_size)) ||
-           size+16>job.max_download_bytes || (more && index==9))
+           size+16>job.max_download_bytes || (more && index==19))
           return "Invalid stream frame";
         size_t ahead=0,overlap=0;
         // While SPI is reading job.pixels, write only to private scratch.
@@ -793,7 +779,10 @@ void StagedImage::native_worker_(void *argument) {
           return cancelled()?"Image cancelled":nullptr;
         }
         // Deltas need no inflater. Reuse its memory for read-ahead.
-        if(keyed && !index){inflater.reset();allocate_prefix();}
+        if(keyed && !index){
+          prefix.reset(reinterpret_cast<uint8_t *>(inflater.release()));
+          capacity=std::min<size_t>(8192,sizeof(tinfl_decompressor));
+        }
         job.ready.store(true,std::memory_order_release);
       }
       return "Stream overrun";

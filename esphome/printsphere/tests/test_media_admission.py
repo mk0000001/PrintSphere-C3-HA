@@ -157,8 +157,10 @@ int main(){
   finish_transport();thumb.loaded=false;clock_ms+=5000;media_tick();assert(!media_need_network&&thumb.native_requests==3);
   clock_ms+=3500;media_tick();assert(thumb.native_requests==4);
   finish_transport();thumb.loaded=false;bambu_lan.age=145000;clock_ms+=9000;media_tick();
-  assert(thumb.native_requests==4&&!media_need_network);
-  clock_ms+=800;bambu_lan.age=120;media_tick();assert(thumb.native_requests==5);
+  assert(thumb.native_requests==5&&media_need_network);
+  finish_transport();thumb.loaded=false;printsphere::display_schedule.reset_camera();media_tick();
+  assert(thumb.native_requests==5&&!media_need_network);
+  clock_ms+=800;bambu_lan.age=120;media_tick();assert(thumb.native_requests==6);
   // Unsupported/missing endpoints must still release admission without a
   // request. Accept only the exact relative HA proxies, never arbitrary URLs.
   for(const std::string bad:{"", "https://other.example/image.png", "/api/image_proxy/bad?token=x", "/api/image_proxy/image.test"}){

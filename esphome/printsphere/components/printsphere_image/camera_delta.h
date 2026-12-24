@@ -29,6 +29,9 @@ struct Delta {
     p[0]=uint8_t(value);p[1]=uint8_t(value>>8);
     return true;
   }
+#if defined(__GNUC__) && !defined(__clang__)
+  __attribute__((optimize("O3")))
+#endif
   bool feed(uint8_t *dst,const uint8_t *src,size_t n){
     for(size_t i=0;i<n;++i){
       const unsigned c=src[i];
