@@ -429,14 +429,16 @@ static uint32_t le32(const uint8_t *p) {
 }
 static uint16_t le16(const uint8_t *p) { return uint16_t(p[0]) | uint16_t(p[1]) << 8; }
 uint32_t StagedImage::crc32_(uint32_t crc, const uint8_t *bytes, size_t count) {
-  static constexpr uint32_t TABLE[16] = {
-    0x00000000U,0x1DB71064U,0x3B6E20C8U,0x26D930ACU,0x76DC4190U,0x6B6B51F4U,0x4DB26158U,0x5005713CU,
-    0xEDB88320U,0xF00F9344U,0xD6D6A3E8U,0xCB61B38CU,0x9B64C2B0U,0x86D3D2D4U,0xA00AE278U,0xBDBDF21CU};
-  while (count--) {
-    crc ^= *bytes++;
-    crc = (crc >> 4) ^ TABLE[crc & 15];
-    crc = (crc >> 4) ^ TABLE[crc & 15];
-  }
+  static constexpr auto table=[](){
+    std::array<uint32_t,256> entries{};
+    for(unsigned i=0;i<256;++i){
+      uint32_t v=i;
+      for(int k=0;k<8;++k)v=(v>>1)^((v&1)?0xedb88320U:0U);
+      entries[i]=v;
+    }
+    return entries;
+  }();
+  while(count--)crc=(crc>>8)^table[(crc^*bytes++)&255];
   return crc;
 }
 bool StagedImage::prepare_native_() {
@@ -702,6 +704,7 @@ void StagedImage::native_worker_(void *argument) {
       // smaller contiguous block on the fragmented TLS heap.
       std::unique_ptr<uint8_t,decltype(release_scratch)> prefix(nullptr,release_scratch);
       size_t capacity=0;
+      bool trimmed=false;
       uint8_t block[1024];
       job.path+=keyed?200:100;
       for(unsigned index=0;index<20;++index){
@@ -782,6 +785,23 @@ void StagedImage::native_worker_(void *argument) {
         if(keyed && !index){
           prefix.reset(reinterpret_cast<uint8_t *>(inflater.release()));
           capacity=std::min<size_t>(8192,sizeof(tinfl_decompressor));
+        }
+        // Do not pin the DEFLATE workspace across multiple TLS records
+        // when the remaining heap cannot hold another full record.
+        if(prefix && !trimmed && secure && (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)<17408 ||
+                                heap_caps_get_free_size(MALLOC_CAP_8BIT)<guard+6144)){
+          trimmed=true;
+          prefix.reset();
+          capacity=0;
+          for(size_t n:{6144U,4096U,2048U}){
+            if(heap_caps_get_free_size(MALLOC_CAP_8BIT)<guard+n+4096)continue;
+            prefix.reset(static_cast<uint8_t *>(heap_caps_malloc(n,MALLOC_CAP_8BIT)));
+            if(!prefix)continue;
+            if(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)>=17408){
+              capacity=n;break;
+            }
+            prefix.reset();
+          }
         }
         job.ready.store(true,std::memory_order_release);
       }

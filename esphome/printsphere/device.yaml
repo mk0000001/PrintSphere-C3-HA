@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.16.1
+# PrintSphere C3 HA 4.16.2
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
@@ -2188,7 +2188,7 @@ interval:
       }
       const bool changed=!camera&&!raw.value(F::COVER_STAMP).empty()&&raw.value(F::COVER_STAMP)!=id(image_revision);
       if(owner&&!schedule.due(camera,id(image_ok),changed,now-id(image_last))){
-        if(!camera||!id(image_ok))defer();
+        if(!camera||!id(media_need_network))defer();
         return;
       }
       const std::string profile=raw.profile_name();id(media_profile)=profile;
@@ -2270,7 +2270,16 @@ printsphere_image:
   on_finished:
   - lambda: id(image_ok)=true; id(image_busy)=false; id(media_need_network)=id(page)==8; id(media_reason)=id(thumb).status(); id(dirty)=true;
   on_error:
-  - lambda: id(image_ok)=false; id(image_busy)=false; id(media_need_network)=false; id(media_reason)=id(thumb).status(); id(dirty)=true;
+  - lambda: |-
+      id(image_ok)=false;id(image_busy)=false;
+      id(media_reason)=id(thumb).status();
+      // A truncated burst can be retried from a fresh keyframe. Keep the
+      // current LCD pixels until then and avoid racing a second TLS client.
+      const bool retry=id(page)==8 && id(image_page)==8 &&
+        id(media_reason).find("truncated")!=std::string::npos &&
+        !id(touching)&&!printsphere::ui.ota;
+      id(media_need_network)=retry;
+      if(!retry)id(dirty)=true;
 select:
 - platform: template
   id: selected_printer

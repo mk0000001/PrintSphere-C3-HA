@@ -318,10 +318,13 @@ class NativeImageView(HomeAssistantView):
                     # writes can require a contiguous 16 KiB receive buffer
                     # while both the LCD and DEFLATE decoder are live.
                     wire = memoryview(magic + packet[4:])
-                    for offset in range(0, len(wire), 3072):
+                    # Keep delta records small while the C3 display and
+                    # network are active on the same heap.
+                    chunk = 2048 if mode == "psd2" else 3072
+                    for offset in range(0, len(wire), chunk):
                         if offset:
                             await asyncio.sleep(0.002)
-                        await response.write(wire[offset:offset + 3072])
+                        await response.write(wire[offset:offset + chunk])
                 if last:
                     break
                 previous = str(int.from_bytes(frame[12:16], "little"))
