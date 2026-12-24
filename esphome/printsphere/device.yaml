@@ -1,9 +1,9 @@
-# PrintSphere C3 HA 4.16.2
+# PrintSphere C3 HA 4.16.3
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
   screen_rotation: '0'
-  lcd_buffer: 12.5%
+  lcd_buffer: 6.25%
   spi_rate: 40MHz
   printing_rgb: 0,210,116
   complete_rgb: 54,157,250
@@ -763,6 +763,7 @@ esphome:
         static int camera_slot=-1;
         if(id(page)!=8||camera_slot!=int(sources.selected())){
           camera_start=camera_last=camera_count=camera_gap=0;
+          id(camera_info).clear();
           camera_slot=int(sources.selected());
         }
         if(id(page)==8&&id(shown_page)==8&&!ui.busy()&&id(image_ok)&&!id(image_busy)&&
@@ -2250,7 +2251,9 @@ time:
   timezone: Asia/Seoul
 printsphere_bambu:
   id: bambu_lan
-  min_free_heap: 90112
+  # Ten subscribed profiles leave ~82 KiB idle. Keep the contiguous TLS
+  # block check and MQTT packet reserve independent of this start gate.
+  min_free_heap: 73728
   min_largest_block: 24576
   dwell: 5s
   stale_after: 180s
@@ -2273,10 +2276,12 @@ printsphere_image:
   - lambda: |-
       id(image_ok)=false;id(image_busy)=false;
       id(media_reason)=id(thumb).status();
-      // A truncated burst can be retried from a fresh keyframe. Keep the
+      // A transient transport failure can be retried from a fresh keyframe. Keep the
       // current LCD pixels until then and avoid racing a second TLS client.
       const bool retry=id(page)==8 && id(image_page)==8 &&
-        id(media_reason).find("truncated")!=std::string::npos &&
+        (id(media_reason).find("truncated")!=std::string::npos ||
+         id(media_reason)=="Native image HTTP headers failed" ||
+         id(media_reason)=="Native image TLS / connection failed") &&
         !id(touching)&&!printsphere::ui.ota;
       id(media_need_network)=retry;
       if(!retry)id(dirty)=true;
