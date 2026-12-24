@@ -4,7 +4,7 @@
 async def async_get_config_entry_diagnostics(hass, entry):
     profiles = entry.options.get("printers", {})
     return {
-        "version": "4.16.3",
+        "version": "4.16.4",
         "profiles": [
             {
                 "slot": key,

@@ -1,9 +1,9 @@
-# PrintSphere C3 HA 4.16.3
+# PrintSphere C3 HA 4.16.4
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
   screen_rotation: '0'
-  lcd_buffer: 6.25%
+  lcd_buffer: 12.5%
   spi_rate: 40MHz
   printing_rgb: 0,210,116
   complete_rgb: 54,157,250
