@@ -1,4 +1,4 @@
-# PrintSphere C3 HA 4.16.4
+# PrintSphere C3 HA 4.16.5
 # Replace the complete firmware bundle together. Preserve your own secrets.yaml.
 substitutions:
   device_name: printsphere-c3
@@ -799,6 +799,12 @@ esp32:
       # Allocate TLS record buffers only while used. Keep the full inbound
       # record limit and certificate verification for normal HTTPS servers.
       CONFIG_MBEDTLS_DYNAMIC_BUFFER: y
+      # On C3 Wi-Fi IRAM competes with the TLS record, camera and ten
+      # subscribed printers. Run these routines from flash instead.
+      CONFIG_ESP_WIFI_IRAM_OPT: n
+      CONFIG_ESP_WIFI_RX_IRAM_OPT: n
+      CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM: "6"
+      CONFIG_ESP_WIFI_RX_BA_WIN: "6"
     advanced:
       flash_chip: generic
   cpu_frequency: 160MHz

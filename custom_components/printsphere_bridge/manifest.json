@@ -1,7 +1,7 @@
 {
   "domain": "printsphere_bridge",
   "name": "PrintSphere Bridge",
-  "version": "4.16.4",
+  "version": "4.16.5",
   "config_flow": true,
   "documentation": "https://github.com/mk0000001/PrintSphere-C3-HA",
   "iot_class": "local_push",
